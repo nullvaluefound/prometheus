@@ -2,14 +2,14 @@ import { useState } from "react";
 import { api, type GrantRequest } from "../../api";
 import { useToast } from "../../components/toast";
 import { Badge, ConfirmButton, Empty, ErrorNote, Loading, Panel, Time } from "../../components/ui";
-import { isRecord, list, short, txt } from "../../format";
+import { argText, isRecord, list, short, txt } from "../../format";
 import { errorMessage, useResource } from "../../hooks";
 import type { CaseContext } from "../CaseView";
 
 function selectorText(request: GrantRequest): string {
   return isRecord(request.selector)
     ? Object.entries(request.selector)
-        .map(([key, value]) => `${key}=${txt(value)}`)
+        .map(([key, value]) => `${key}=${argText(value)}`)
         .join(" ")
     : "";
 }

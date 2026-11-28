@@ -159,21 +159,21 @@ class SkillTests(unittest.TestCase):
                                [], "go", "analyst")
 
     def test_a_role_sees_its_skills_listed_and_loads_their_bodies(self):
-        self.turn("native", "static-re-native", "static-re-evidence", "made-up")
+        self.turn("native", "decode-and-config", "static-re-evidence", "made-up")
         adapter = ScriptedAdapter.last
-        self.assertIn("`static-re-native`:", adapter.system)
+        self.assertIn("`decode-and-config`:", adapter.system)
         self.assertNotIn("`static-re-evidence`:", adapter.system)
         self.assertTrue(adapter.system.endswith(boundary.tail(False)))
         loaded, hidden, unknown = (json.loads(text) for text in next(texts for kind, texts in adapter.seen if kind == "results"))
-        self.assertEqual((loaded["status"], loaded["name"]), ("loaded", "static-re-native"))
-        self.assertEqual(loaded["body"], skills.read("static-re-native")["body"])
+        self.assertEqual((loaded["status"], loaded["name"]), ("loaded", "decode-and-config"))
+        self.assertEqual(loaded["body"], skills.read("decode-and-config")["body"])
         self.assertFalse(loaded["body"].startswith("---"))
         self.assertEqual((hidden["reason"], unknown["reason"]), ("skill_not_visible", "unknown_skill"))
         self.assertIn("guidance", unknown)
         audit = [json.loads(line) for line in (runtime.case_path(self.state, "review") / "audit.jsonl")
                  .read_text().splitlines()]
         self.assertEqual([(event["decision"], event["skill"]) for event in audit if "skill" in event],
-                         [("skill_loaded", "static-re-native"), ("skill_missing", "static-re-evidence"),
+                         [("skill_loaded", "decode-and-config"), ("skill_missing", "static-re-evidence"),
                           ("skill_missing", "made-up")])
         self.assertEqual({row["name"]: row["count"] for row in skills.gaps(self.state)},
                          {"static-re-evidence": 1, "made-up": 1})
@@ -249,8 +249,8 @@ class OutcomeApiTests(ForgeServer, unittest.TestCase):
         self.assertEqual((status, card["grants"]["requested"]), (200, 1))
         self.assertEqual(self.api("GET", "cases/offscope/outcome")[0], 404)
         policy = self.api("GET", "policy")[1]
-        self.assertEqual([row["name"] for row in policy["skills"]["review"]],
-                         ["recording-evidence", "capa-yara", "import-analysis", "static-re-evidence"])
+        self.assertEqual([row["name"] for row in policy["skills"]["review"]], list(skills.VISIBLE["review"]))
+        self.assertNotIn("static-re-evidence", skills.VISIBLE["review"])
         self.assertEqual(policy["skill_gaps"], [])
 
 

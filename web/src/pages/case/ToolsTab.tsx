@@ -49,6 +49,38 @@ export function ToolBadges({ tool }: { tool: PolicyTool }) {
   );
 }
 
+// A starting point for the JSON arguments of tools that take more than an address and a page.
+const EXAMPLES: Record<string, Record<string, unknown>> = {
+  bytes_transform: { start: 0, length: 256, recipe: [{ op: "base64" }, { op: "xor", key: "5a" }, { op: "zlib" }] },
+  bytes_view: { start: 0, length: 256, recipe: [], skip: 0 },
+  string_search: { query: "http", encoding: "both", ignore_case: false },
+  api_hash_resolve: { hashes: [] },
+};
+
+export function hasFields(tool: PolicyTool | undefined): boolean {
+  return Boolean(tool && isRecord(tool.fields) && Object.keys(tool.fields).length > 0);
+}
+
+export function exampleFields(tool: PolicyTool | undefined): string {
+  return tool && hasFields(tool) ? JSON.stringify(EXAMPLES[tool.name] ?? {}, null, 1) : "";
+}
+
+/** The tool's other arguments from JSON: only its own field names, checked again by the Forge. */
+export function parseFields(tool: PolicyTool, text: string): { args: Record<string, unknown>; error?: string } {
+  if (!hasFields(tool)) return { args: {} };
+  let value: unknown;
+  try {
+    value = JSON.parse(text || "{}");
+  } catch {
+    return { args: {}, error: "Write the tool's arguments as a JSON object." };
+  }
+  if (!isRecord(value)) return { args: {}, error: "Write the tool's arguments as a JSON object." };
+  const allowed = new Set(Object.keys(tool.fields ?? {}));
+  const unknown = Object.keys(value).filter((key) => !allowed.has(key));
+  if (unknown.length) return { args: {}, error: `This tool does not take ${unknown.join(", ")}.` };
+  return { args: value };
+}
+
 export function parseSelector(tool: PolicyTool, address: string, offset: string, limit: string): { args: Omit<ToolArgs, "artifact">; error?: string } {
   const args: Omit<ToolArgs, "artifact"> = {};
   if (tool.addressed) {
@@ -221,6 +253,7 @@ export function ToolsTab({
   const [address, setAddress] = useState("");
   const [offset, setOffset] = useState("0");
   const [limit, setLimit] = useState(String(LIMIT_DEFAULT));
+  const [fields, setFields] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const toast = useToast();
@@ -237,13 +270,14 @@ export function ToolsTab({
       return;
     }
     const parsed = parseSelector(tool, address, offset, limit);
-    if (parsed.error) {
-      setError(parsed.error);
+    const extra = parseFields(tool, fields);
+    if (parsed.error || extra.error) {
+      setError(parsed.error ?? extra.error ?? null);
       return;
     }
     setSubmitting(true);
     try {
-      await runTool(tool.name, { artifact: digest, ...parsed.args });
+      await runTool(tool.name, { artifact: digest, ...parsed.args, ...extra.args });
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
@@ -279,7 +313,16 @@ export function ToolsTab({
               <ArtifactPicker artifacts={artifacts} value={chosen} onChange={setArtifact} disabled={ctx.inactive !== null} />
               <label className="field">
                 <span>Tool</span>
-                <select className="mono" name="tool" value={tool?.name ?? ""} onChange={(event) => setToolName(event.target.value)} disabled={ctx.inactive !== null}>
+                <select
+                  className="mono"
+                  name="tool"
+                  value={tool?.name ?? ""}
+                  onChange={(event) => {
+                    setToolName(event.target.value);
+                    setFields(exampleFields(tools.find((item) => item.name === event.target.value)));
+                  }}
+                  disabled={ctx.inactive !== null}
+                >
                   {tools.map((item) => (
                     <option key={item.name} value={item.name}>
                       {item.name}
@@ -298,6 +341,21 @@ export function ToolsTab({
                 disabled={ctx.inactive !== null}
               />
             </div>
+            {hasFields(tool) && (
+              <label className="field">
+                <span>Arguments (JSON)</span>
+                <textarea
+                  className="mono"
+                  name="fields"
+                  rows={4}
+                  value={fields}
+                  onChange={(event) => setFields(event.target.value)}
+                  spellCheck={false}
+                  disabled={ctx.inactive !== null}
+                />
+                <span className="hint">Fields: {Object.keys(tool?.fields ?? {}).join(", ")}. The Forge checks them against the tool's schema.</span>
+              </label>
+            )}
             {tool && (
               <div className="tool-about">
                 <p>{txt(tool.description)}</p>

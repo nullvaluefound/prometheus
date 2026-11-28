@@ -22,12 +22,17 @@ SCHEMA = {"type": "object", "properties": {"name": {"type": "string", "pattern":
 # Which skills each role may load. The model-facing procedures (static-triage and the skills it points to) are
 # written for small models: exact calls, decision tables and a record-before-you-answer rule. The static-re-* and
 # static-malware-re skills describe the operator workflow for external MCP clients.
-TRIAGE = ("static-triage", "pe-triage", "elf-triage", "string-triage", "capa-yara", "recording-evidence")
+TRIAGE = ("static-triage", "pe-triage", "elf-triage", "string-triage", "capa-yara", "recording-evidence",
+          "packing-and-entropy")
+# Byte-level procedures: decoding recipes, crypto and API hashing, evasion.
+BYTES = ("decode-and-config", "crypto-and-hashing", "anti-analysis")
+# The static-re-* and static-malware-re skills describe the operator workflow for external MCP clients. They are not
+# procedures a Forge model can follow with its tools, so no model role lists them.
 VISIBLE = {
-    "intake": TRIAGE + ("static-malware-re",),
-    "native": TRIAGE + ("import-analysis", "function-analysis", "static-malware-re", "static-re-native"),
-    "evidence": TRIAGE + ("import-analysis", "function-analysis", "static-malware-re", "static-re-evidence"),
-    "review": ("recording-evidence", "capa-yara", "import-analysis", "static-re-evidence"),
+    "intake": TRIAGE,
+    "native": TRIAGE + ("import-analysis", "function-analysis") + BYTES,
+    "evidence": TRIAGE + ("import-analysis", "function-analysis") + BYTES,
+    "review": ("recording-evidence", "capa-yara", "import-analysis", "packing-and-entropy") + BYTES,
 }
 # Skills already loaded into the prompt for a role, because a small model may never call load_skill. Pinned skills
 # are left out of the load_skill listing. Change this only on a benchmark comparison (docs/SKILLS.md).

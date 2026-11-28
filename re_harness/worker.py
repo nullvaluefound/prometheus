@@ -12,7 +12,7 @@ import tempfile
 import traceback
 from pathlib import Path
 
-from . import case, decoding, policy, providers
+from . import case, decoding, policy, providers, statics
 
 ROOT = Path("/case")
 FIXTURE = Path("/opt/fixtures/benign.elf")
@@ -80,6 +80,53 @@ def triage(name, path, digest, identities, options):
     return info, None
 
 
+STATIC_TOOLS = {"artifact_structure", "bytes_transform", "bytes_view", "carve_scan", "string_search",
+                "crypto_constants", "api_hash_resolve"}
+
+
+def static(name, data, digest, options):
+    """(summary, raw) for the byte-level tools. Summaries hold numbers, offsets and Forge labels only."""
+    if name == "artifact_structure":
+        return statics.structure(data), None
+    if name in ("bytes_transform", "bytes_view"):
+        start, length = options["start"], options["length"]
+        chunk = data[start:start + length]
+        summary = {"input": {"start": start, "length": len(chunk)}, "steps": len(options["recipe"])}
+        if start >= len(data):
+            output, failure = None, {"failed_step": None, "reason": "range_outside_artifact"}
+        else:
+            output, failure = statics.run_recipe(chunk, options["recipe"], describe_only=name == "bytes_transform")
+        summary.update({"failure": failure} if failure else {"output": statics.describe(output)})
+        if name == "bytes_transform":
+            return summary, None
+        skip = options["skip"]
+        window = output[skip:skip + statics.VIEW_BYTES] if output is not None else b""
+        summary["view"] = {"skip": skip, "bytes": len(window)}
+        return summary, {"skip": skip, "rows": statics.hexdump(window)}
+    if name == "api_hash_resolve":
+        if options["hashes"]:
+            rows, truncated = statics.hash_lookup(options["hashes"])
+            extra = {"mode": "lookup", "scanned_bytes": 0}
+        else:
+            rows, truncated, scanned = statics.hash_scan(data)
+            extra = {"mode": "scan", "scanned_bytes": scanned}
+        extra["by_algorithm"] = statics.by_algorithm(rows)
+    elif name == "carve_scan":
+        rows, truncated = statics.carve(data)
+        extra = {}
+    elif name == "string_search":
+        rows, truncated = statics.string_search(data, options["query"], options["encoding"], options["ignore_case"])
+        extra = {}
+    else:
+        rows, truncated = statics.crypto_scan(data)
+        extra = {}
+    start, limit = options["offset"], options["limit"]
+    page = [{**row, "va": statics.virtual_address(data, row["offset"], digest) if row["offset"] is not None
+             else None} for row in rows[start:start + limit]]
+    return {"rows": page, "total": len(rows), "has_more": start + len(page) < len(rows),
+            "scan_truncated": truncated, **extra}, None
+
+
 def case_rules(digest):
     if not policy.match(digest, policy.DIGEST):
         raise ValueError("invalid_worker_request")
@@ -104,6 +151,8 @@ def analyze(request, full=False):
     if name == "artifact_imports":
         # The grant releases the names themselves, validated row by row on the host.
         summary, raw = providers.artifact_imports(path, options), None
+    elif name in STATIC_TOOLS:
+        summary, raw = static(name, path.read_bytes(), digest, options)
     elif name.startswith("artifact_"):
         summary, raw = triage(name, path, digest, hashes, options)
     elif name == "yara_scan":

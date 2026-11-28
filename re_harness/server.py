@@ -138,11 +138,11 @@ class Broker:
             if isinstance(name, str) and name in investigation.TOOLS:
                 return self.state_call(name, params["arguments"], event)
             arguments = policy.validate(name, params["arguments"])
-            event.update(tool=name, arguments=arguments)
+            event.update(tool=name, arguments=policy.audit_arguments(arguments))
             if name not in self.allowed_tools:
                 raise policy.Denied("tool_outside_role")
             scope = self.current_scope()
-            include = grant_active(scope, name, arguments, self.audience)
+            include = name not in policy.METADATA_ONLY and grant_active(scope, name, arguments, self.audience)
             if name in policy.EXCERPT_ONLY and not include:
                 raise policy.Denied("operator_excerpt_grant_required")
             request = {"tool": name, "arguments": arguments, "excerpt": include}
@@ -168,8 +168,10 @@ class Broker:
             # Excerpt-only tools release names in their rows rather than in an evidence_excerpt.
             released = "evidence_excerpt" in reply or (include and name in policy.EXCERPT_ONLY)
             # Keep exactly what is released, under its content hash, before the release is audited.
-            evidence_id = evidence.record(self.folder, name, arguments, reply, released, self.audience, covering,
-                                          ticket, self.session)
+            # Free-form arguments may quote what this session read under a grant: keep its grants with them.
+            carried = (self.released_grants | self.context_grants) if policy.FREE_FORM & arguments.keys() else set()
+            evidence_id = evidence.record(self.folder, name, arguments, reply, released, self.audience,
+                                          set(covering) | carried, ticket, self.session)
             runtime.audit(self.folder, **event, decision="completed", excerpt=released, evidence=evidence_id)
             return call_result({**reply, "evidence_id": evidence_id})
         except policy.Denied as error:

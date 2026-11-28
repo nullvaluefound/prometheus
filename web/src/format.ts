@@ -36,6 +36,17 @@ export function txt(value: unknown): string {
   return "";
 }
 
+/** A tool argument as text: lists and objects such as a recipe as JSON, so an approval shows the whole call. */
+export function argText(value: unknown): string {
+  if (typeof value === "string" || typeof value === "number") return txt(value);
+  if (typeof value === "boolean") return String(value);
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 export function isScalar(value: unknown): value is string | number | boolean | null {
   return value === null || ["string", "number", "boolean"].includes(typeof value);
 }

@@ -63,7 +63,7 @@ export interface Grant {
   id: string;
   tool: string;
   artifact: string;
-  selector: Record<string, string | number>;
+  selector: Record<string, unknown>;
   audience: Audience;
   expires_utc: string;
 }
@@ -158,7 +158,7 @@ export interface GrantRequest {
   state: RequestState;
   tool: string;
   artifact: string;
-  selector: Record<string, string | number>;
+  selector: Record<string, unknown>;
   audience: Audience;
   created_utc: string;
   reason: string | null; // model-written, untrusted
@@ -326,7 +326,7 @@ export interface EvidenceRow {
   id: string;
   tool: string;
   artifact: string;
-  selector: Record<string, string | number>;
+  selector: Record<string, unknown>;
   excerpt: boolean;
   audience: Audience;
   utc: string;
@@ -403,6 +403,7 @@ export interface PolicyTool {
   paged: boolean;
   addressed: boolean;
   timeout_s: number;
+  fields?: Record<string, unknown>; // arguments beyond artifact, address, offset and limit, as JSON schemas
 }
 
 export interface PolicyLimits {
@@ -511,6 +512,7 @@ export interface ToolArgs {
   address?: string;
   offset?: number;
   limit?: number;
+  [field: string]: unknown; // a tool's other arguments, such as start, length and recipe
 }
 
 export interface GrantInput extends ToolArgs {
