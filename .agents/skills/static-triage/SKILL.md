@@ -24,15 +24,20 @@ Do these steps in order. Do not skip step 6.
 
    | format_hint | Next | Skill to load |
    |---|---|---|
-   | `PE candidate` | read `summary.pe` | `pe-triage` |
+   | `PE candidate` | read `summary.pe`, then `artifact_structure` for packing signs | `pe-triage`, `packing-and-entropy` |
    | `ELF` | read `summary.elf` | `elf-triage` |
-   | `script`, `ZIP candidate`, `unknown` | `artifact_strings`, then say what is needed | `string-triage` |
+   | `ZIP candidate`, `unknown` | `carve_scan` for embedded files, `artifact_structure` for entropy | `packing-and-entropy` |
+   | `script` | `string_search` for encoded blobs and `bytes_transform` to decode them (skip it if you lack it), then `artifact_strings` | `decode-and-config`, `string-triage` |
 
 4. **Get capabilities.** Call `capa_triage` with `{"artifact": "<sha256>"}`. Then call `yara_scan` once; IF it is refused with `yara_rules_not_imported` THEN skip it. Load `capa-yara` to read the results.
 5. **Go deeper only if the question needs it**, with the tools your role has. IF a tool or skill below is not in your lists THEN skip it, and say in your answer what it would show.
    - Imports and libraries: `artifact_imports` (load `import-analysis`).
-   - Strings: `artifact_strings` (load `string-triage`).
+   - Strings: `artifact_strings` or `string_search` (load `string-triage`).
    - One function: `ghidra_xrefs` or `ghidra_decompile` (load `function-analysis`).
+   - Packed body, overlay or embedded file: `artifact_structure`, `carve_scan` (load `packing-and-entropy`).
+   - Encoded blob or config: `bytes_transform`, then `bytes_view` (load `decode-and-config`).
+   - Crypto or hashed imports: `crypto_constants`, `api_hash_resolve` (load `crypto-and-hashing`).
+   - Anti-debug, anti-VM, AMSI or ETW tampering: `api_hash_resolve` and `ghidra_decompile` (load `anti-analysis`).
 6. **Record before you answer.** After each useful tool result, call `record_observation` once: kind `observed`, that result's `evidence_id`, and everything it showed, including what you looked for and did not find. When the facts answer the question and you have `propose_finding`, call it citing their O ids in `observations`. Load `recording-evidence` for the exact fields.
 7. **Answer.** Write a short wrap-up: what you established (cite SHA-256 and addresses), which question it answers, and what is still open.
 

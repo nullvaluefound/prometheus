@@ -126,7 +126,7 @@ class ForgeApiTests(ForgeServer, unittest.TestCase):
         self.assertEqual((task["state"], task["operator"], task["kind"]), ("succeeded", "analyst", "tool"))
         self.assertEqual(task["result"]["summary"]["format_hint"], "ELF")
         request = json.loads(worker.call_args.kwargs["request"])
-        self.assertEqual((request["tool"], request["excerpt"]), ("artifact_summary", True))
+        self.assertEqual((request["tool"], request["excerpt"]), ("artifact_summary", False))  # metadata only
         self.assertEqual([(e["decision"], e["via"]) for e in self.audit()],
                          [("operator_requested", "forge"), ("operator_completed", "forge")])
         self.assertEqual(self.api("GET", "tasks?case=review")[1]["tasks"][0]["id"], task["id"])

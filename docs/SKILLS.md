@@ -16,10 +16,14 @@ Skills advise; code enforces. Every rule that must hold is in the broker, the in
 | `string-triage` | string locations, which page to ask for, classifying recovered strings safely | intake, native, evidence |
 | `capa-yara` | reading capa and YARA results, warnings, corroboration | all |
 | `function-analysis` | choosing a function, cross-references, decompilation patterns and constants | native, evidence |
+| `packing-and-entropy` | packer hints, section and overlay entropy, embedded files, and what static analysis can still answer | all |
+| `decode-and-config` | finding encoded blobs, choosing a `bytes_transform` recipe, reading the result, recording a config | native, evidence, review |
+| `crypto-and-hashing` | crypto and hashing constants, resolving hashed imports, telling real API hashing from coincidence | native, evidence, review |
+| `anti-analysis` | anti-debug, anti-VM, sandbox checks, AMSI and ETW patching, unhooking, prompt injection aimed at AI, and what to detect | native, evidence, review |
 
 Skills that point at a tool or skill a role lacks say to skip that step, and a test checks that every skill a role can load names only skills that role can load, unless the line names a tool the role lacks.
 
-`static-malware-re`, `static-re-native` and `static-re-evidence` describe the operator workflow for external MCP clients and stay visible to the roles that had them.
+`static-malware-re`, `static-re-native` and `static-re-evidence` describe the operator workflow for external MCP clients. They are not procedures a Forge model can follow with its tools, so no model role lists them.
 
 ## How they are written
 

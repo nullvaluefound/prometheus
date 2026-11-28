@@ -15,7 +15,7 @@ import uuid
 from . import accounts, decoding, evidence, local_model, policy, runtime, server
 from .case import atomic_json, hashes
 
-EXCERPTS = tuple(name for name in policy.TOOLS if name != "artifact_summary")
+EXCERPTS = tuple(name for name in policy.TOOLS if name not in policy.METADATA_ONLY)
 STATE = runtime.STATE
 # Provenance labels stay plain: no scheme separators, credentials or URLs.
 LABEL = r"[A-Za-z0-9][A-Za-z0-9 _./(),-]{0,159}"
@@ -114,6 +114,14 @@ def init_case(args):
 
 
 def action_options(args):
+    if isinstance(getattr(args, "arguments", None), dict):
+        # A grant for an exact call, such as an approved request, names every argument of that call.
+        return policy.validate(args.tool, args.arguments)
+    if isinstance(getattr(args, "arguments", None), str):
+        try:
+            return policy.validate(args.tool, json.loads(args.arguments))
+        except ValueError as error:
+            raise policy.Denied("invalid_arguments") from error
     values = {"artifact": args.artifact}
     for key in ("address", "offset", "limit"):
         value = getattr(args, key, None)
@@ -439,6 +447,7 @@ def forge_user(args):
 
 
 def add_selector(parser):
+    parser.add_argument("--arguments", help="the exact call's arguments as JSON, for tools with more than a selector")
     parser.add_argument("--address")
     parser.add_argument("--offset", type=int)
     parser.add_argument("--limit", type=int)

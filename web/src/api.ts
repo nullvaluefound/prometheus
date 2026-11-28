@@ -403,6 +403,7 @@ export interface PolicyTool {
   paged: boolean;
   addressed: boolean;
   timeout_s: number;
+  fields?: Record<string, unknown>; // arguments beyond artifact, address, offset and limit, as JSON schemas
 }
 
 export interface PolicyLimits {
@@ -511,6 +512,7 @@ export interface ToolArgs {
   address?: string;
   offset?: number;
   limit?: number;
+  [field: string]: unknown; // a tool's other arguments, such as start, length and recipe
 }
 
 export interface GrantInput extends ToolArgs {

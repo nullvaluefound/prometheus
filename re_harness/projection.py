@@ -1,6 +1,6 @@
 """Validate and reconstruct worker results before evidence crosses into MCP."""
 
-from . import policy
+from . import api_names, policy, statics
 
 
 def invalid():
@@ -252,8 +252,164 @@ def approved_excerpt(value):
             "truncated": boolean(value["truncated"])}
 
 
+# ---- Byte-level tools: numbers, offsets and Forge labels only ------------------------------------------------
+
+STATIC_ROW = {
+    "carve_scan": {"offset", "type", "va"},
+    "string_search": {"offset", "encoding", "va"},
+    "crypto_constants": {"offset", "algorithm", "constant", "va"},
+    "api_hash_resolve": {"offset", "value", "algorithm", "dll", "api", "va"},
+}
+MAGICS = set(statics.TYPES) | {"text", "unknown"}
+FAILURES = set(statics.STEP_ERRORS) | {"range_outside_artifact"}
+PE_HINTS = {"entry_outside_sections", "entry_in_last_section", "entry_section_not_executable", "high_entropy_section",
+            "writable_executable_section", "import_count_low", "import_table_empty", "virtual_only_section", "overlay_present",
+            "tls_callbacks"}
+PE_NUMBERS = {"machine": 0xFFFF, "timestamp": 0xFFFFFFFF, "characteristics": 0xFFFF, "subsystem": 0xFFFF,
+              "dll_characteristics": 0xFFFF, "image_base": 2**64 - 1, "entry_rva": 0xFFFFFFFF, "sections_count": 0xFFFF,
+              "high_entropy_sections": 0xFFFF, "writable_executable_sections": 0xFFFF,
+              "import_libraries": 0xFFFFFFFF, "import_functions": 0xFFFFFFFF, "exports": 0xFFFFFFFF,
+              "debug_entries": 0xFFFF, "rich_header_entries": 0xFFFF, "checksum_declared": 0xFFFFFFFF,
+              "certificate_bytes": 0xFFFFFFFF, "overlay_bytes": policy.MAX_ARTIFACT}
+
+
+def ratio(value):
+    if type(value) is not float or not 0.0 <= value <= 1.0 or round(value, 4) != value:
+        raise invalid()
+    return value
+
+
+def optional_number(value, maximum=policy.MAX_ARTIFACT):
+    return None if value is None else number(value, maximum)
+
+
+def transform(value, arguments, view):
+    outcome = "failure" if isinstance(value, dict) and "failure" in value else "output"
+    object_fields(value, {"input", "steps", outcome} | ({"view"} if view else set()))
+    span = object_fields(value["input"], {"start", "length"})
+    if span["start"] != arguments["start"] or number(span["length"], arguments["length"]) != span["length"]:
+        raise invalid()
+    if value["steps"] != len(arguments["recipe"]):
+        raise invalid()
+    result = {"input": {"start": span["start"], "length": span["length"]}, "steps": value["steps"]}
+    if outcome == "failure":
+        failure = object_fields(value["failure"], {"failed_step", "reason"})
+        step = failure["failed_step"]
+        if failure["reason"] not in FAILURES or not (step is None or (type(step) is int and 0 <= step < value["steps"])):
+            raise invalid()
+        result["failure"] = {"failed_step": step, "reason": failure["reason"]}
+    else:
+        output = object_fields(value["output"], {"size", "sha256", "entropy", "printable_ratio", "magic"})
+        if output["magic"] not in MAGICS:
+            raise invalid()
+        result["output"] = {"size": number(output["size"], statics.MAX_OUTPUT),
+                            "sha256": text(output["sha256"], policy.DIGEST), "entropy": entropy(output["entropy"]),
+                            "printable_ratio": ratio(output["printable_ratio"]), "magic": output["magic"]}
+    if view:
+        window = object_fields(value["view"], {"skip", "bytes"})
+        if window["skip"] != arguments["skip"]:
+            raise invalid()
+        result["view"] = {"skip": window["skip"], "bytes": number(window["bytes"], statics.VIEW_BYTES)}
+    return result
+
+
+def static_row(name, row, arguments):
+    object_fields(row, STATIC_ROW[name])
+    lookup = name == "api_hash_resolve" and bool(arguments["hashes"])
+    result = {"offset": None if lookup and row["offset"] is None else number(row["offset"]),
+              "va": None if row["va"] is None else text(row["va"], policy.ADDRESS)}
+    if name == "carve_scan":
+        if row["type"] not in statics.TYPES:
+            raise invalid()
+        result["type"] = row["type"]
+    elif name == "string_search":
+        if row["encoding"] not in ("ascii", "utf16le"):
+            raise invalid()
+        result["encoding"] = row["encoding"]
+    elif name == "crypto_constants":
+        if row["algorithm"] not in statics.ALGORITHMS or row["constant"] not in statics.CONSTANT_LABELS:
+            raise invalid()
+        result.update(algorithm=row["algorithm"], constant=row["constant"])
+    else:
+        value = number(row["value"], 0xFFFFFFFF)
+        if (row["algorithm"] not in statics.HASH_ALGORITHMS or row["dll"] not in api_names.APIS or
+                row["api"] not in api_names.APIS[row["dll"]] or (lookup and value not in arguments["hashes"])):
+            raise invalid()
+        result.update(value=value, algorithm=row["algorithm"], dll=row["dll"], api=row["api"])
+    return result
+
+
+def static_page(name, value, arguments):
+    fields = {"rows", "total", "has_more", "scan_truncated"}
+    if name == "api_hash_resolve":
+        fields |= {"mode", "scanned_bytes", "by_algorithm"}
+    object_fields(value, fields)
+    rows = listed(value["rows"], arguments["limit"])
+    result = {"rows": [static_row(name, row, arguments) for row in rows],
+              "total": number(value["total"], statics.MAX_ROWS), "has_more": boolean(value["has_more"]),
+              "scan_truncated": boolean(value["scan_truncated"])}
+    if name == "api_hash_resolve":
+        if value["mode"] != ("lookup" if arguments["hashes"] else "scan"):
+            raise invalid()
+        counts = value["by_algorithm"]
+        if not isinstance(counts, dict) or not set(counts) <= set(statics.HASH_ALGORITHMS):
+            raise invalid()
+        result.update(mode=value["mode"], scanned_bytes=number(value["scanned_bytes"], statics.HASH_SCAN_BYTES),
+                      by_algorithm={key: number(count, statics.MAX_ROWS + 1) for key, count in counts.items()})
+    return result
+
+
+def pe_structure(value):
+    if not isinstance(value, dict) or type(value.get("parsed")) is not bool:
+        raise invalid()
+    if not value["parsed"]:
+        object_fields(value, {"parsed", "limitation"})
+        if value["limitation"] not in ("pefile_unavailable", "pe_parse_failed"):
+            raise invalid()
+        return {"parsed": False, "limitation": value["limitation"]}
+    flags = {"dll", "dotnet", "checksum_valid"}
+    object_fields(value, set(PE_NUMBERS) | flags | {"parsed", "bits", "entry_section_index", "imphash", "resources",
+                                                    "tls_callbacks", "overlay_offset", "overlay_entropy", "hints"})
+    if value["bits"] not in (32, 64):
+        raise invalid()
+    resources = value["resources"]
+    if not isinstance(resources, dict) or len(resources) > 64 or not all(
+            policy.match(key, r"[0-9]{1,5}|named") for key in resources):
+        raise invalid()
+    hints = listed(value["hints"], len(PE_HINTS))
+    if not set(hints) <= PE_HINTS or len(set(hints)) != len(hints):
+        raise invalid()
+    tls = value["tls_callbacks"]
+    if type(tls) is not int or not -1 <= tls <= 64:
+        raise invalid()
+    return {"parsed": True, "bits": value["bits"],
+            **{field: number(value[field], maximum) for field, maximum in PE_NUMBERS.items()},
+            **{field: boolean(value[field]) for field in flags},
+            "entry_section_index": optional_number(value["entry_section_index"], 0xFFFF),
+            "imphash": None if value["imphash"] is None else text(value["imphash"], r"[0-9a-f]{32}"),
+            "resources": {key: number(count, 0xFFFF) for key, count in resources.items()},
+            "tls_callbacks": tls, "overlay_offset": optional_number(value["overlay_offset"]),
+            "overlay_entropy": None if value["overlay_entropy"] is None else entropy(value["overlay_entropy"]),
+            "hints": hints}
+
+
+def structure_summary(value):
+    if not isinstance(value, dict):
+        raise invalid()
+    object_fields(value, {"size", "magic", "entropy", "entropy_profile"} | ({"pe"} if "pe" in value else set()))
+    if value["magic"] not in MAGICS:
+        raise invalid()
+    result = {"size": number(value["size"]), "magic": value["magic"], "entropy": entropy(value["entropy"]),
+              "entropy_profile": [entropy(item) for item in listed(value["entropy_profile"], statics.PROFILE_BLOCKS)]}
+    if "pe" in value:
+        result["pe"] = pe_structure(value["pe"])
+    return result
+
+
 def project(reply, name, arguments, include, rules=None):
     required = {"tool", "artifact", "artifact_bytes", "summary"}
+    if name in policy.METADATA_ONLY and include:
+        raise invalid()
     # Import names are the granted result itself, so they cross as validated rows, not an excerpt.
     if include and name not in ("artifact_summary", "artifact_imports"):
         required.add("evidence_excerpt")
@@ -273,6 +429,12 @@ def project(reply, name, arguments, include, rules=None):
         if not include:
             raise invalid()
         summary = imports_page(summary, arguments["limit"])
+    elif name in ("bytes_transform", "bytes_view"):
+        summary = transform(summary, arguments, name == "bytes_view")
+    elif name == "artifact_structure":
+        summary = structure_summary(summary)
+    elif name in STATIC_ROW:
+        summary = static_page(name, summary, arguments)
     elif name in policy.PAGED:
         summary = page(name, summary, arguments["limit"])
     else:

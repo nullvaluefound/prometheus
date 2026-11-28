@@ -198,7 +198,8 @@ def tool_arguments(tool, body):
         raise ApiError(HTTPStatus.NOT_FOUND, "unknown_tool", "No such tool.")
     if not isinstance(body, dict):
         raise bad("Send the tool arguments as an object.")
-    values = {key: body[key] for key in ("artifact", "address", "offset", "limit") if body.get(key) not in (None, "")}
+    fields = policy.tool_schema(tool)["properties"]
+    values = {key: body[key] for key in fields if body.get(key) not in (None, "")}
     try:
         return policy.validate(tool, values)
     except (ValueError, TypeError, policy.Denied) as error:
@@ -500,7 +501,9 @@ class Api:
         return HTTPStatus.OK, {
             "tools": [{"name": name, "description": text, "excerpt_only": name in policy.EXCERPT_ONLY,
                        "paged": name in policy.PAGED, "addressed": name in policy.ADDRESSED,
-                       "timeout_s": runtime.tool_timeout(name)} for name, text in policy.TOOLS.items()],
+                       "timeout_s": runtime.tool_timeout(name),
+                       # Arguments beyond the artifact, address and page, with their JSON schemas.
+                       "fields": policy.EXTRA.get(name, ({}, []))[0]} for name, text in policy.TOOLS.items()],
             "denied": ["run_ghidra_script"],
             "state_tools": [{"name": name, "description": text, "writes": name in investigation.WRITES}
                             for name, text in investigation.TOOLS.items()],
@@ -665,14 +668,16 @@ class Api:
                          "arguments": arguments, "operator": operator, "via": "forge"}
                 runtime.audit(folder, decision="operator_requested", **event)
                 try:
-                    request = {"tool": tool, "arguments": arguments, "excerpt": True}
+                    # An operator inspection includes the excerpt; metadata-only tools have none to include.
+                    include = tool not in policy.METADATA_ONLY
+                    request = {"tool": tool, "arguments": arguments, "excerpt": include}
                     if tool == "yara_scan":
                         request["rules"] = runtime.yara_rules(scope)
                     code, raw = runtime.worker(scope, ["analyze"], request=json.dumps(request).encode("ascii"),
                                                timeout=runtime.tool_timeout(tool))
                     if code:
                         raise tasks.TaskError("The offline Apprentice did not complete the inspection.")
-                    reply = projection.project(server.strict_json(raw), tool, arguments, True, request.get("rules"))
+                    reply = projection.project(server.strict_json(raw), tool, arguments, include, request.get("rules"))
                 except BaseException:
                     runtime.audit(folder, decision="operator_failed", reason="operation_failed", **event)
                     raise
@@ -716,8 +721,7 @@ class Api:
         arguments = tool_arguments(tool, body)
         try:
             event = run_cli(cli.change_scope, case=case_id, command="grant", tool=tool, audience=audience,
-                            minutes=minutes, **{key: arguments.get(key) for key in ("artifact", "address", "offset",
-                                                                                     "limit")})
+                            minutes=minutes, arguments=arguments)
         except runtime.RuntimeFailure as error:
             raise ApiError(HTTPStatus.CONFLICT, "grant_refused", str(error)) from error
         forge_audit(self.app, case_id, operator, decision="forge_grant", tool=tool, audience=audience,
@@ -795,8 +799,7 @@ class Api:
             arguments = row["arguments"]
             try:
                 event = run_cli(cli.change_scope, case=case_id, command="grant", tool=row["tool"],
-                                audience=row["audience"], minutes=minutes,
-                                **{key: arguments.get(key) for key in ("artifact", "address", "offset", "limit")})
+                                audience=row["audience"], minutes=minutes, arguments=arguments)
             except runtime.RuntimeFailure as error:
                 raise ApiError(HTTPStatus.CONFLICT, "grant_refused", str(error)) from error
             grant = event["grant"]["id"]

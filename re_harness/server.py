@@ -142,7 +142,7 @@ class Broker:
             if name not in self.allowed_tools:
                 raise policy.Denied("tool_outside_role")
             scope = self.current_scope()
-            include = grant_active(scope, name, arguments, self.audience)
+            include = name not in policy.METADATA_ONLY and grant_active(scope, name, arguments, self.audience)
             if name in policy.EXCERPT_ONLY and not include:
                 raise policy.Denied("operator_excerpt_grant_required")
             request = {"tool": name, "arguments": arguments, "excerpt": include}

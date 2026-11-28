@@ -100,7 +100,8 @@ class AnalyzeTests(WorkerCase):
 
     def test_excerpt_only_tools_need_grant_before_provider(self):
         for name in sorted(policy.EXCERPT_ONLY):
-            selector = {"address": "0x10"} if name in policy.ADDRESSED else {}
+            selector = ({"address": "0x10"} if name in policy.ADDRESSED else
+                        {"start": 0, "length": 4} if name == "bytes_view" else {})
             with self.subTest(name=name), patch.object(providers, "run") as run, \
                     patch.object(providers, "artifact_imports") as names:
                 self.refused("excerpt_grant_required", worker.analyze, self.request(name, **selector))

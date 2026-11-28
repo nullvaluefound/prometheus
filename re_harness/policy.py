@@ -1,6 +1,9 @@
 """Closed tool contract shared by the host broker and offline worker."""
 
+import copy
 import re
+
+from . import statics
 
 DIGEST = r"[a-f0-9]{64}"
 ADDRESS = r"0x[0-9a-f]{1,16}"
@@ -41,10 +44,53 @@ TOOLS = {
                    "function addresses.",
     "artifact_imports": "Page PE section and import names, or ELF needed libraries and dynamic symbols, under an "
                         "operator grant.",
+    "artifact_structure": "Report numeric PE structure (bits, timestamp, imphash, resources by type id, TLS "
+                          "callbacks, exports, rich header, checksum, certificate, overlay) with packer hints and "
+                          "an entropy profile of the whole file.",
+    "bytes_transform": "Run a recipe of fixed decode steps over a byte range of one artifact: base64, base64url, "
+                       "hex, xor, add, sub, rol, ror, rc4, zlib, deflate, gzip, lzma, bz2, reverse, utf16le. Returns "
+                       "the output's size, SHA-256, entropy, printable ratio and file type, never its bytes.",
+    "bytes_view": "Show the bytes of a range, after an optional recipe, as hex and printable text, under an "
+                  "operator grant. skip moves the window through a longer output.",
+    "carve_scan": "Page the offsets, file types and virtual addresses of files embedded in one artifact: PE, ELF, "
+                  "Mach-O, Java class, ZIP, OLE, PDF, RTF, archives, compressed streams, images, LNK, DEX, WASM and "
+                  "others.",
+    "string_search": "Page the offsets and virtual addresses where a literal string of 4-64 printable characters "
+                     "occurs, as ASCII, UTF-16LE or both. Contents still need a grant.",
+    "crypto_constants": "Page the offsets of known cryptographic and hashing constants: AES, SM4, DES, SHA-1, "
+                        "SHA-2, MD5, CRC32, ChaCha and Salsa, Blowfish, TEA, RC5, FNV, Murmur, base64 alphabets "
+                        "and RC4 identity tables.",
+    "api_hash_resolve": "Name the Windows APIs a sample resolves by hash. Give up to 64 32-bit values from the "
+                        "decompilation, or none to scan the artifact. Each match names the algorithm, DLL and API "
+                        "from the Forge's list. Two APIs can share a value, so treat a match as a lead.",
 }
 ADDRESSED = {"ghidra_xrefs", "ghidra_decompile", "rea_decompile"}
-PAGED = {"artifact_strings", "ghidra_functions", "ghidra_xrefs", "yara_scan", "capa_triage", "artifact_imports"}
-EXCERPT_ONLY = {"ghidra_decompile", "rea_decompile", "artifact_imports"}
+PAGED = {"artifact_strings", "ghidra_functions", "ghidra_xrefs", "yara_scan", "capa_triage", "artifact_imports",
+         "carve_scan", "string_search", "crypto_constants", "api_hash_resolve"}
+EXCERPT_ONLY = {"ghidra_decompile", "rea_decompile", "artifact_imports", "bytes_view"}
+# Tools whose results are numbers, offsets and Forge labels only. No grant applies to them, and none is needed.
+METADATA_ONLY = {"artifact_summary", "artifact_structure", "bytes_transform", "carve_scan", "string_search",
+                 "crypto_constants", "api_hash_resolve"}
+STEP = {"type": "object", "properties": {
+    "op": {"type": "string", "enum": list(statics.OPS)},
+    "key": {"type": "string", "pattern": "^(?:[0-9a-f]{2}){1,64}$", "description": "hex bytes for xor, add, sub, rc4"},
+    "count": {"type": "integer", "minimum": 1, "maximum": 7, "description": "bits for rol and ror"}},
+    "required": ["op"], "additionalProperties": False}
+RECIPE = {"type": "array", "items": STEP, "maxItems": statics.MAX_STEPS, "default": []}
+RANGE = {"start": {"type": "integer", "minimum": 0, "maximum": MAX_ARTIFACT - 1},
+         "length": {"type": "integer", "minimum": 1, "maximum": statics.MAX_RANGE}}
+EXTRA = {
+    "bytes_transform": ({**RANGE, "recipe": RECIPE}, ["start", "length"]),
+    "bytes_view": ({**RANGE, "recipe": RECIPE,
+                    "skip": {"type": "integer", "minimum": 0, "maximum": statics.MAX_OUTPUT, "default": 0}},
+                   ["start", "length"]),
+    "string_search": ({"query": {"type": "string", "pattern": "^[ -~]{4,64}$"},
+                       "encoding": {"type": "string", "enum": ["both", "ascii", "utf16le"], "default": "both"},
+                       "ignore_case": {"type": "boolean", "default": False}}, ["query"]),
+    "api_hash_resolve": ({"hashes": {"type": "array", "items": {"type": "integer", "minimum": 0,
+                                                                "maximum": 0xFFFFFFFF},
+                                     "maxItems": 64, "default": []}}, []),
+}
 
 
 class Denied(ValueError):
@@ -60,6 +106,9 @@ def tool_schema(name):
     if name in PAGED:
         properties["offset"] = {"type": "integer", "minimum": 0, "maximum": 10000, "default": 0}
         properties["limit"] = {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}
+    extra, needed = EXTRA.get(name, ({}, []))
+    properties.update(copy.deepcopy(extra))
+    required += needed
     return {"type": "object", "properties": properties, "required": required,
             "additionalProperties": False}
 
@@ -79,14 +128,46 @@ def validate(name, arguments):
         raise Denied("invalid_fields")
     values = {}
     for field, spec in properties.items():
-        value = arguments.get(field, spec.get("default"))
-        if spec["type"] == "string":
-            valid = match(value, spec["pattern"])
-        else:
-            valid = type(value) is int and spec["minimum"] <= value <= spec["maximum"]
-        if not valid:
+        value = arguments.get(field, copy.deepcopy(spec.get("default")))
+        if field == "recipe":
+            value = recipe(value)
+        elif not valid(spec, value):
             raise Denied("invalid_" + field)
         values[field] = value
     if "address" in values:
         values["address"] = hex(int(values["address"], 16))
     return values
+
+
+def valid(spec, value):
+    kind = spec["type"]
+    if kind == "string":
+        return match(value, spec["pattern"][1:-1]) if "pattern" in spec else value in spec["enum"]
+    if kind == "boolean":
+        return type(value) is bool
+    if kind == "integer":
+        return type(value) is int and spec["minimum"] <= value <= spec["maximum"]
+    if kind == "array":
+        return (isinstance(value, list) and len(value) <= spec["maxItems"] and
+                all(valid(spec["items"], item) for item in value))
+    return False
+
+
+def recipe(steps):
+    """The canonical recipe: each step names an op and only the field that op takes."""
+    if not isinstance(steps, list) or len(steps) > statics.MAX_STEPS:
+        raise Denied("invalid_recipe")
+    canonical = []
+    for step in steps:
+        if not isinstance(step, dict) or step.get("op") not in statics.OPS:
+            raise Denied("invalid_recipe")
+        op = step["op"]
+        expected = {"op"} | ({"key"} if op in statics.KEYED else set()) | ({"count"} if op in statics.COUNTED else set())
+        if set(step) != expected:
+            raise Denied("invalid_recipe")
+        if "key" in step and not valid(STEP["properties"]["key"], step["key"]):
+            raise Denied("invalid_recipe")
+        if "count" in step and not valid(STEP["properties"]["count"], step["count"]):
+            raise Denied("invalid_recipe")
+        canonical.append({key: step[key] for key in sorted(expected)})
+    return canonical

@@ -39,6 +39,17 @@ GUIDANCE = {
     "unknown_tool": "No such tool. Use only the tools you were given.",
     "invalid_tool_call": "The call was malformed. Send a tool name and an arguments object.",
     "invalid_arguments": "Send the arguments as an object that matches the tool's schema.",
+    "invalid_recipe": "A recipe is a list of up to 8 steps. Each step is {\"op\": name}, plus \"key\" (hex bytes "
+                      "such as \"5a\" or \"6b6579\") for xor, add, sub and rc4, or \"count\" (1-7) for rol and ror. "
+                      "No other fields.",
+    "invalid_start": "Give start as a byte offset inside the artifact, such as an offset from a string, carve or "
+                     "section row.",
+    "invalid_length": "Give length as 1 to 1048576 bytes.",
+    "invalid_skip": "Give skip as a byte offset inside the recipe's output.",
+    "invalid_query": "Search for a literal of 4 to 64 printable ASCII characters. It is not a regular expression.",
+    "invalid_encoding": "Use encoding both, ascii or utf16le.",
+    "invalid_ignore_case": "Use ignore_case true or false.",
+    "invalid_hashes": "Give up to 64 integers from 0 to 4294967295, or leave hashes out to scan the artifact.",
     "invalid_fields": "Send exactly the fields in the tool's schema.",
     "invalid_artifact": "Name an artifact by its lowercase SHA-256 from this case.",
     "invalid_address": "Give the address as 0x followed by hexadecimal digits.",
