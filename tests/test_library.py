@@ -57,6 +57,18 @@ class LibraryTests(unittest.TestCase):
                 with self.assertRaises(KeyError):
                     library.read("agents", "evidence/AGENTS.md")
 
+    def test_a_crlf_checkout_still_parses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            (base / ".agents" / "skills" / "demo").mkdir(parents=True)
+            (base / ".agents" / "skills" / "demo" / "SKILL.md").write_bytes(
+                b"---\r\nname: demo\r\ndescription: A demo skill.\r\n---\r\n\r\n# Demo\r\n")
+            with patch.object(runtime, "ROOT", base):
+                row = library.listing("skills")["files"][0]
+                file = library.read("skills", "demo/SKILL.md")
+        self.assertEqual((row["description"], row["title"]), ("A demo skill.", "Demo"))
+        self.assertNotIn("\r", file["text"])
+
     def test_an_oversized_file_is_left_out(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)

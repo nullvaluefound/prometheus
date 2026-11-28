@@ -86,7 +86,8 @@ def text_of(kind, rel):
     data = (root(kind) / rel).read_bytes()
     if len(data) > MAX_FILE:
         raise KeyError(rel)
-    return data, data.decode("utf-8", "replace")
+    # A Windows checkout can have CRLF line endings; the front matter parser and the viewer expect LF.
+    return data, data.decode("utf-8", "replace").replace("\r\n", "\n")
 
 
 def listing(kind):
