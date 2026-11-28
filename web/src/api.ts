@@ -17,7 +17,8 @@ export type TaskKind =
   | "split"
   | "review"
   | "record_finding"
-  | "assistant";
+  | "assistant"
+  | "catalog";
 
 export const ROLES: readonly Role[] = ["intake", "native", "evidence", "review"];
 export const AUDIENCES: readonly Audience[] = ["local", "mcp"];
@@ -495,6 +496,30 @@ export interface AssistantState {
   busy: boolean;
 }
 
+/** One provider of sample tools: an MCP server, a CLI, a library or the Forge's own Python, from the catalog. */
+export interface ToolProvider {
+  id: string;
+  name: string;
+  kind: "mcp" | "cli" | "library" | "builtin";
+  version: string;
+  where: string;
+  live: boolean;
+  exposed: { tool: string; upstream: string | null; description: string }[];
+  offers: {
+    status: "listed" | "failed";
+    reason?: string | null;
+    tools: { name: string; description: string; read_only: boolean | null; inputs: string[]; exposed_as: string | null }[];
+  } | null;
+}
+
+export interface ToolCatalog {
+  image: string | null;
+  refreshed_utc: string | null;
+  stale: boolean;
+  providers: ToolProvider[];
+  gateway: { name: string; kind: string; where: string; note: string; tools: string[] };
+}
+
 export type LibraryKind = "agents" | "skills";
 
 /** A role file or skill, read from the Forge's checkout when the listing was requested. */
@@ -720,6 +745,8 @@ export const api = {
   clearChat: (id: string) => del<{ cleared: boolean }>(`cases/${seg(id)}/chat`),
   answerAsk: (id: string, ask: string, body: { answer: string } | { dismiss: true }) =>
     post<Ask>(`cases/${seg(id)}/asks/${seg(ask)}`, body),
+  toolCatalog: (opts?: Opts) => get<ToolCatalog>("tools/catalog", opts),
+  refreshToolCatalog: () => post<TaskEnvelope>("tools/catalog"),
   library: (kind: LibraryKind, opts?: Opts) => get<LibraryListing>(`library/${kind}`, opts),
   libraryFile: (kind: LibraryKind, path: string, opts?: Opts) =>
     get<LibraryFile>(`library/${kind}/file?${new URLSearchParams({ path })}`, opts),

@@ -14,8 +14,8 @@ from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import (accounts, assistant, cli, events, evidence, forge, grant_requests, investigate, investigation,
-               library, local_model, models, policy,
+from . import (accounts, assistant, catalog, cli, events, evidence, forge, grant_requests, investigate,
+               investigation, library, local_model, models, policy,
                lessons, outcome, projection, review, runtime, server, skills, tasks)
 
 JSON_LIMIT = 64 * 1024
@@ -450,6 +450,8 @@ class Api:
             ("DELETE", ("assistant",)): self.clear_assistant,
             ("PUT", ("assistant", "settings")): self.assistant_settings,
             ("POST", ("assistant", "actions", "{}")): self.assistant_action,
+            ("GET", ("tools", "catalog")): self.tool_catalog,
+            ("POST", ("tools", "catalog")): self.refresh_tool_catalog,
             ("GET", ("library", "{}")): self.library_listing,
             ("GET", ("library", "{}", "file")): self.library_file,
         }
@@ -506,7 +508,7 @@ class Api:
         return HTTPStatus.OK, {
             "tools": [{"name": name, "description": text, "excerpt_only": name in policy.EXCERPT_ONLY,
                        "paged": name in policy.PAGED, "addressed": name in policy.ADDRESSED,
-                       "timeout_s": runtime.tool_timeout(name),
+                       "timeout_s": runtime.tool_timeout(name), "provider": catalog.provider_of(name),
                        # Arguments beyond the artifact, address and page, with their JSON schemas.
                        "fields": policy.EXTRA.get(name, ({}, []))[0]} for name, text in policy.TOOLS.items()],
             "denied": ["run_ghidra_script"],
@@ -1535,3 +1537,32 @@ class Api:
         return HTTPStatus.OK, self.state_write(case_id, operator, "ask_answered" if text else "ask_dismissed",
                                                lambda: investigation.answer_ask(self.state, case_id, ask_id, text,
                                                                                 operator), ask=ask_id)
+
+    # -- the tool catalog: tools grouped by the MCP server, CLI or library that serves them --
+
+    def baseline_image(self):
+        try:
+            return runtime.load_baseline(self.state)["image"]
+        except (OSError, ValueError, KeyError, runtime.RuntimeFailure):
+            return None
+
+    def tool_catalog(self, handler, operator, args, params):
+        return HTTPStatus.OK, catalog.view(self.state, policy.TOOLS, self.baseline_image())
+
+    def refresh_tool_catalog(self, handler, operator, args, params):
+        """Ask every MCP server and CLI in the Apprentice image for its own tool list, offline, as a task."""
+        try:
+            record = runtime.load_baseline(self.state)
+        except (OSError, ValueError, KeyError, runtime.RuntimeFailure) as error:
+            raise ApiError(HTTPStatus.CONFLICT, "no_baseline", "Provision the Apprentice baseline first.") from error
+
+        def job():
+            code, raw = runtime.worker(record, ["catalog"], timeout=300, cap=2 * 1024 * 1024)
+            if code:
+                raise tasks.TaskError("The Apprentice could not list its tools.")
+            providers = catalog.validate(server.strict_json(raw))
+            catalog.save(self.state, record["image"], providers, now())
+            events.bump("catalog")
+            return {"providers": {key: entry["status"] for key, entry in providers.items()}}
+        return HTTPStatus.ACCEPTED, {"task": self.app.tasks.submit("catalog", None, "List the Apprentice's tools",
+                                                                   operator, job)}

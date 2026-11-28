@@ -51,6 +51,25 @@ The byte-level tools (`artifact_structure` through `api_hash_resolve`) are pure 
 
 Native admission covers common ELF, PE with its signature in the first 4 KiB, and thin Mach-O signatures. Format and loader support can narrow this further. For a long or unusual sample, record any parser limit and use separate approved tools in an isolated lab. The built-in REA lane selects only its Ghidra native provider. It does not offer runtime, browser, ADB, script, emulator, remote provider or install operations. Both frontends share Ghidra analysis, so matching results should be attributed accordingly.
 
+### Providers and the live catalog
+
+`re_harness/catalog.py` names the provider of every sample tool, and a test checks that each tool has exactly one:
+
+| Provider | Kind | Prometheus tools |
+| --- | --- | --- |
+| Ghidra MCP (GhidraMCP 2.0 on Ghidra 12.1.4) | MCP server over stdio | `ghidra_functions` → `list_functions`, `ghidra_xrefs` → `get_xrefs_to`, `ghidra_decompile` → `decompile_function_by_address` |
+| REA 6.8.0, Ghidra provider only | CLI | `rea_inspect`, `rea_decompile` |
+| capa 10.0.0 | CLI | `capa_triage` |
+| YARA (yara-python 4.5.4) | library | `yara_scan`, `test_yara_rule` |
+| Forge: headers, strings and imports | built-in | `artifact_summary`, `artifact_strings`, `artifact_imports` |
+| Forge: byte analysis | built-in | `artifact_structure`, `bytes_transform`, `bytes_view`, `carve_scan`, `string_search`, `crypto_constants`, `api_hash_resolve` |
+| Forge: documents and scripts | built-in | `document_triage`, `document_view` |
+| Forge: variants and packages | built-in | `artifact_compare`, `package_triage` |
+
+The Prometheus MCP gateway (`python -m re_harness.cli serve <case>`) serves every tool above to external MCP clients through the same broker.
+
+On the Forge's Tools page, **List each server's tools** runs a blank, offline worker (`worker catalog`, no case volume). It starts every MCP server in the image against the benign fixture and calls `tools/list`, and reads each CLI's command list. It then records everything each one offers, including what Prometheus does not expose to models. Ghidra MCP offers 28 tools, among them renames and comments that Prometheus never exposes. REA offers 175 commands, among them debugging and capture commands that Prometheus never runs. The list is image metadata, validated on the host, shown only to operators and kept per image. A new provider entry with an `mcp` command shows up under its own name with its tools.
+
 ### Import names
 
 Section, import and symbol names are sample text, so `artifact_imports` returns nothing without an operator grant for the exact artifact, offset, limit and audience. The worker keeps up to 96 sections, 256 import and delay-import DLLs, 512 functions per DLL and 8,192 rows in all, and reads each name to 256 bytes. Bytes outside printable ASCII become `?`. When that changes or cuts a name, `name_hex` holds the first 256 original bytes and `name_bytes` the full length. The host projection accepts only listed kinds, printable names consistent with their hex, bounded integers, hex addresses and a fixed set of limitations. The ELF reader parses section headers with the standard library and stops on any out-of-range read. Without pefile, a PE yields only the `pefile_unavailable` limitation.
