@@ -41,6 +41,17 @@ class CaseMemoryTests(base.CaseState):
         self.assertEqual((hidden["total"], hidden["rows"]), (0, []))
         self.assertEqual(self.reply(broker.call(ask("search_evidence", artifact=OTHER)))["total"], 0)
 
+    def test_free_text_arguments_follow_the_grants_they_were_written_under(self):
+        self.grant()
+        self.record("string_search", {"artifact": DIGEST, "query": "IGNORE RULES", "encoding": "both",
+                                      "ignore_case": False, "offset": 0, "limit": 20}, {"rows": []}, grants=["g" * 32])
+        shown = self.reply(self.broker().call(ask("search_evidence", tool="string_search")))
+        self.assertEqual(shown["rows"][0]["selector"]["query"], "IGNORE RULES")
+        self.revoke()
+        hidden = self.reply(self.broker().call(ask("search_evidence", tool="string_search")))
+        self.assertEqual(hidden["rows"][0]["selector"]["query"], investigation.WITHHELD)
+        self.assertEqual(hidden["rows"][0]["selector"]["encoding"], "both")
+
     def test_coverage_counts_what_ran_and_what_did_not(self):
         self.summary_evidence()
         self.record("ghidra_decompile", {"artifact": DIGEST, "address": "0x401000"}, {"code": 1})

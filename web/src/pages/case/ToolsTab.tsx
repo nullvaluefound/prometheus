@@ -348,7 +348,7 @@ export function ToolsTab({
                   className="mono"
                   name="fields"
                   rows={4}
-                  value={fields || exampleFields(tool)}
+                  value={fields}
                   onChange={(event) => setFields(event.target.value)}
                   spellCheck={false}
                   disabled={ctx.inactive !== null}
