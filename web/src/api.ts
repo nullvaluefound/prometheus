@@ -433,6 +433,8 @@ export interface AssistantAction {
   label?: string;
   case: string | null;
   params: Record<string, unknown>;
+  preview?: Record<string, unknown> | null; // what Confirm will do, as the Forge read it when the card was proposed
+  cases?: string[];
   why: string; // model text: untrusted
   state: ActionState;
   model?: string;

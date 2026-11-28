@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from re_harness import accounts, assistant, forge, investigation, models, runtime
 from re_harness.case import atomic_json
-from tests.forge_support import ForgeServer, ScriptedAdapter
+from tests.forge_support import ForgeServer, ScriptedAdapter, write_case
 from tests.test_forge_api import ledger
 
 GRANT = "f" * 32
@@ -197,6 +197,10 @@ class AssistantTests(ForgeServer, unittest.TestCase):
     def test_every_card_maps_to_an_api_route(self):
         api = self.app.api
         settings = {"role": "evidence", "tools": ["artifact_summary"], "allow_cloud": False}
+        shown = {"claim": "c", "kind": "observed", "confidence": "low"}
+        context = {"settings": settings, "links": [], "candidate": {**shown, "state": "proposed"}}
+        previews = {"set_case_model": assistant.model_preview(settings, None), "review_candidate": shown,
+                    "record_candidate": shown, "reject_candidate": shown}
         values = {"case": "review", "title": "T", "model": "lab", "text": "t", "outcome": "o", "question": "Q1",
                   "state": "closed", "operation": "pause", "message": "m", "candidate": "C1", "cases": ["frozen"],
                   "task": "a" * 32}
@@ -204,13 +208,144 @@ class AssistantTests(ForgeServer, unittest.TestCase):
             if kind == "admit_artifact":
                 continue
             with self.subTest(kind=kind):
-                method, path, _ = assistant.route({"action": kind, "params": {name: values[name]
-                                                                              for name in required}}, settings)
+                card = {"action": kind, "params": {name: values[name] for name in required},
+                        "preview": previews.get(kind)}
+                method, path, _ = assistant.route(card, context)
                 parts = [part for part in path.split("/") if part]
                 key = (method, tuple("{}" if i in api.variable_positions(parts) else part
                                      for i, part in enumerate(parts)))
                 self.assertIn(key, api.routes())
 
+
+    # -- the review's findings --
+
+    def cloud(self):
+        self.api("POST", "models", {"id": "cloud", "name": "Cloud", "provider": "openai",
+                                    "base_url": "https://api.example.com/v1", "model": "big"})
+        self.assertEqual(self.api("PUT", "assistant/settings", {"model": "cloud", "allow_cloud": True})[0], 200)
+
+    def allow_cloud(self, case, allowed):
+        settings = self.api("GET", f"cases/{case}")[1]["settings"]
+        self.assertEqual(self.api("PUT", f"cases/{case}/settings", {**settings, "allow_cloud": allowed})[0], 200)
+
+    def confirm(self, card, **extra):
+        return self.api("POST", f"assistant/actions/{card['id']}", {"decision": "confirm", **extra})[1]
+
+    def test_switching_to_a_cloud_model_starts_a_new_segment(self):
+        self.ready()
+        self.turn([("", [call("case_detail", case="review")]), ("SECRET summary of review", [])])
+        self.cloud()
+        self.turn([("ok", [])], message="And now?")
+        seen = json.dumps(ScriptedAdapter.last.seen)
+        self.assertNotIn("SECRET", seen)
+        self.assertNotIn("What is waiting on me?", seen)
+        # Inside the cloud segment, an answer about a case that later keeps its models local is withheld.
+        self.allow_cloud("review", True)
+        self.turn([("", [call("case_detail", case="review")]), ("CLOUD note on review", [])], message="Look at review")
+        self.allow_cloud("review", False)
+        self.turn([("ok", [])], message="Again")
+        seen = json.dumps(ScriptedAdapter.last.seen)
+        self.assertNotIn("CLOUD note", seen)
+        self.assertIn("Look at review", seen)
+
+    def test_a_model_card_never_widens_the_tool_allowlist(self):
+        self.ready()
+        self.api("PUT", "cases/review/settings", {"model": "lab", "allow_cloud": False, "role": "native",
+                                                 "tools": ["artifact_summary"]})
+        card = self.propose(action="set_case_model", case="review", model="lab", role="evidence", why="Evidence.")
+        self.assertEqual(card["preview"], {"role": "evidence", "tools": ["artifact_summary"]})
+        self.assertEqual(self.confirm(card)["state"], "confirmed")
+        settings = self.api("GET", "cases/review")[1]["settings"]
+        self.assertEqual((settings["role"], settings["tools"]), ("evidence", ["artifact_summary"]))
+        card = self.propose(action="set_case_model", case="review", model="lab", role="native", why="Back.")
+        self.api("PUT", "cases/review/settings", {"model": "lab", "allow_cloud": False, "role": "evidence", "tools": []})
+        row = self.confirm(card)
+        self.assertEqual(row["state"], "failed")
+        self.assertIn("changed", row["error"])
+
+    def test_a_candidate_card_shows_and_records_exactly_the_stored_claim(self):
+        self.ready()
+        store = investigation.empty()
+        store["candidates"].append({"id": "C1", "state": "proposed", "claim": "Shown claim", "kind": "observed",
+                                    "confidence": "medium", "artifacts": [self.digest], "evidence": [],
+                                    "check": {"result": "passed"}, "author": "model", "audience": "local",
+                                    "grants": []})
+        investigation.save(self.state, "review", store)
+        card = self.propose(action="record_candidate", case="review", candidate="C1", why="It passed.")
+        self.assertEqual((card["preview"]["claim"], card["preview"]["check"]), ("Shown claim", "passed"))
+        shown = {"claim": "Shown claim", "kind": "observed", "confidence": "medium"}
+        method, path, body = assistant.route(card, {"candidate": {**shown, "state": "proposed"}})
+        self.assertEqual((method, path, body), ("POST", "cases/review/candidates/C1/record", shown))
+
+        def swap(data):
+            data["candidates"][0]["claim"] = "Swapped claim"
+        investigation.update(self.state, "review", swap)
+        row = self.confirm(card)
+        self.assertEqual(row["state"], "failed")
+        self.assertIn("changed", row["error"])
+        messages = self.turn([("", [call("propose_action", action="reject_candidate", case="review", candidate="C9",
+                                         why="x")]), ("ok", [])])
+        self.assertEqual(messages[-2]["reason"], "unknown_candidate")
+
+    def test_a_link_card_adds_to_the_current_links(self):
+        write_case(self.state, "older", self.image)
+        self.app.visible.add("older")
+        investigation.set_links(self.state, "review", ["frozen"], {}, "analyst")
+        self.ready()
+        card = self.propose(action="link_cases", case="review", cases=["older"], why="Same family.")
+        self.assertEqual(card["preview"], {"links_before": ["frozen"], "links_after": ["frozen", "older"]})
+        row = self.confirm(card)
+        self.assertEqual(row["state"], "confirmed")
+        self.assertEqual(self.wait(row["result"]["task"])["state"], "succeeded")
+        self.assertEqual(assistant.links(self.state, "review"), ["frozen", "older"])
+
+    def test_a_running_card_blocks_clear_and_a_restart_fails_it(self):
+        self.ready()
+        card = self.propose(action="pause_case", case="review", why="Pause.")
+        assistant.change_action(self.state, "analyst", card["id"], ("proposed",), lambda row: row.update(state="running"))
+        self.assertEqual(self.api("DELETE", "assistant")[1]["error"], "action_running")
+        self.assertIn("not recorded yet", assistant.action_note(assistant.find_action(self.state, "analyst", card["id"])))
+        assistant.recover(self.state)
+        row = assistant.find_action(self.state, "analyst", card["id"])
+        self.assertEqual(row["state"], "failed")
+        self.assertIn("restarted", row["error"])
+        self.assertEqual(self.api("DELETE", "assistant")[0], 200)
+
+    def test_an_admit_card_takes_only_a_fresh_upload_no_other_card_used(self):
+        self.ready()
+        old = self.app.tasks.submit("ingest", "review", "Ingest upload into review", "analyst", lambda: {})
+        first = self.propose(action="admit_artifact", case="review", why="One.")
+        self.assertEqual(self.api("POST", f"assistant/actions/{first['id']}",
+                                  {"decision": "confirm", "task": old["id"]})[1]["error"], "unknown_task")
+        upload = self.app.tasks.submit("ingest", "review", "Ingest upload into review", "analyst", lambda: {})
+        self.assertEqual(self.confirm(first, task=upload["id"])["state"], "confirmed")
+        second = self.propose(action="admit_artifact", case="review", why="Two.")
+        self.assertEqual(self.api("POST", f"assistant/actions/{second['id']}",
+                                  {"decision": "confirm", "task": upload["id"]})[1]["error"], "unknown_task")
+
+    def test_forge_status_lists_tasks_only_for_cases_it_may_read(self):
+        self.ready()
+        self.app.tasks.submit("tool", "offscope", "artifact_summary on aaaaaaaaaaaa", "analyst", lambda: {})
+        self.turn([("", [call("forge_status")]), ("ok", [])])
+        self.assertNotIn("offscope", json.dumps(data(ScriptedAdapter.last.seen[-1][1][0])["tasks"]))
+
+    def test_a_cloud_assistant_skips_local_only_links_and_its_cards_are_rechecked(self):
+        self.cloud()
+        self.allow_cloud("review", True)
+        store = investigation.empty()
+        store["links"] = [{"case": "frozen", "linked_by": "analyst", "refreshed_utc": "2026-11-28T00:00:00+00:00"}]
+        store["inherited"] = [{"case": "frozen", "finding": "F0001", "kind": "observed", "confidence": "high",
+                               "claim": "FROZEN claim", "artifacts": []}]
+        investigation.save(self.state, "review", store)
+        self.turn([("", [call("case_investigation", case="review")]), ("ok", [])])
+        reply = data(ScriptedAdapter.last.seen[-1][1][0])
+        self.assertEqual((reply["inherited_findings"], reply["links"]), ([], []))
+        card = self.propose(action="pause_case", case="review", why="Pause.")
+        self.allow_cloud("review", False)
+        row = self.confirm(card)
+        self.assertEqual(row["state"], "failed")
+        self.assertIn("no longer allows cloud", row["error"])
+        self.assertFalse(runtime.load_case(self.state, "review")[1]["paused"])
 
 if __name__ == "__main__":
     unittest.main()

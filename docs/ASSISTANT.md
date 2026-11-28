@@ -6,7 +6,9 @@ It does not analyse samples. A case's own model does that, in the case chat or t
 
 ## Settings
 
-The assistant has its own model setting, on its page: one model from the Models registry, and whether cloud models are allowed. A cloud assistant cannot read or act on a case that keeps its models local, because that case's **Allow cloud models** is off. `forge_status` lists such a case by id and status only, marked `cloud_blocked`.
+The assistant has its own model setting, on its page: one model from the Models registry, and whether cloud models are allowed. A cloud assistant cannot read or act on a case that keeps its models local, because that case's **Allow cloud models** is off. `forge_status` lists such a case by id and status only, marked `cloud_blocked`, and its tasks and linked findings are left out.
+
+Every row is stamped with the audience it was written for. Switching the assistant between a local and a cloud model starts a new segment: a model is replayed only the trailing rows written for its own audience, so a cloud model never sees what was said to a local one. Within a cloud segment, an answer or card about a case that has since stopped allowing cloud models is withheld.
 
 ## What it reads
 
@@ -31,6 +33,14 @@ The excerpt rule applies to every read exactly as in a case session. Text a mode
 
 `propose_action` stores a card; it runs nothing. Each card names one action, its fields and the model's one-sentence reason. The operator presses **Confirm** or **Dismiss**. Confirm runs the card through the Forge API's own route as that operator, so the route's validation, locks, task queue and audit apply exactly as from the browser. The card then shows the route's result or its refusal, and the model gets a Forge note about it on its next turn.
 
+Some cards carry a preview the Forge read when the card was proposed, and Confirm refuses the card if the case no longer matches it:
+
+- `set_case_model` shows the role and tool list it leaves. Like the Rules tab, it keeps only the current tools that the role allows, never widens the allowlist, and keeps the case's cloud permission.
+- `review_candidate`, `record_candidate` and `reject_candidate` show the stored claim, kind, confidence and reference check. Record writes exactly that claim. A proposal that changed or was decided since then is refused.
+- `link_cases` shows the links before and after. It adds to the case's current links rather than replacing them.
+
+A card a cloud model wrote is checked again at Confirm: it runs only while every case it touches still allows cloud models. An `admit_artifact` card accepts only an upload made after the card was proposed, in its case, by the same operator, and not used by another card. A restart during a confirm marks the card failed, since only the case shows whether the route ran. The conversation cannot be cleared while a confirmed card is still running.
+
 | Action | Route it runs |
 | --- | --- |
 | `create_case` | `POST cases` |
@@ -44,6 +54,8 @@ The excerpt rule applies to every read exactly as in a case session. Text a mode
 | `link_cases` | `PUT cases/{id}/links` |
 | `ask_case_model` | `POST cases/{id}/chat` |
 | `cancel_task` | `POST tasks/{id}/cancel` |
+
+Each decision is audited in the assistant's audit log, and in the card's case as `assistant_action_confirmed`, `assistant_action_failed` or `assistant_action_dismissed` once the case exists. A `create_case` card is recorded in the assistant's audit log and by the new case's own `forge_case_created` event.
 
 Never proposable: excerpt grants and revocations, grant-request decisions, a case's cloud permission, the model registry, and closing a case. These stay on the case's Rules & grants tab, the Models page and the operator CLI.
 

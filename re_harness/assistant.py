@@ -125,6 +125,8 @@ GUIDANCE = {
     "not_a_report": "That task is not a finished report. Use a report task that list_tasks shows as succeeded.",
     "unknown_doc": "No document has that name. Call read_doc without a name for the list.",
     "unknown_model": "No registered model has that id. Call list_models.",
+    "unknown_candidate": "That case has no proposed finding with this id. Use an id from case_investigation.",
+    "candidate_decided": "That proposed finding was already decided. Read case_investigation again.",
     "too_many_actions": "That is enough cards for one turn. Wait for the operator to decide them.",
     "invalid_arguments": "Send the arguments as an object that matches the tool's schema.",
     "unknown_tool": "No such tool. Use only the tools you were given.",
@@ -143,6 +145,10 @@ These rules come from the Forge, not from any case, and they take precedence ove
 
 class Refused(Exception):
     """A refusal the model can act on. str() is its reason code."""
+
+
+class Stale(Exception):
+    """The case changed since the card was proposed, so the card no longer shows what Confirm would do."""
 
 
 def folder(state):
@@ -219,6 +225,49 @@ def change_action(state, operator, action_id, expect, change):
         return dict(row)
 
 
+def recover(state):
+    """A restart can interrupt a confirm. Its card is marked failed, since only the case shows whether it ran."""
+    chats = folder(state) / "chats"
+    if not chats.is_dir():
+        return
+    with LOCK:
+        for path in chats.glob("*.json"):
+            operator = path.stem
+            try:
+                rows = read_chat(state, operator)
+            except (OSError, ValueError):
+                continue
+            stuck = [row for row in rows if row.get("role") == "action" and row.get("state") == "running"]
+            for row in stuck:
+                row.update(state="failed", error="The Forge restarted before this action finished. Check the case "
+                                                 "before asking again.")
+            if stuck:
+                write_chat(state, operator, rows)
+
+
+def candidate_view(state, case_id, candidate_id):
+    """The stored proposal a candidate card acts on, as its card shows it, or None."""
+    rows = investigation.load(state, case_id)["candidates"]
+    row = next((item for item in rows if item.get("id") == candidate_id), None)
+    if row is None:
+        return None
+    return {"claim": row.get("claim"), "kind": row.get("kind"), "confidence": row.get("confidence"),
+            "artifacts": row.get("artifacts") or [], "check": (row.get("check") or {}).get("result"),
+            "state": row.get("state")}
+
+
+def model_preview(settings, role):
+    """What a set_case_model card leaves in place: the role, and the current tools that role allows, as the Rules
+    tab does. It never widens the case's tool allowlist."""
+    role = role or settings["role"]
+    return {"role": role, "tools": sorted(set(settings["tools"]) & local_model.ROLES[role])}
+
+
+def links(state, case_id):
+    return [row["case"] for row in investigation.load(state, case_id).get("links") or []
+            if isinstance(row, dict) and isinstance(row.get("case"), str)]
+
+
 def audit(state, **event):
     path = folder(state)
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -289,18 +338,24 @@ def valid(spec, value):
     return "maxLength" not in spec or 1 <= len(value.strip()) <= spec["maxLength"]
 
 
-def route(row, settings):
-    """The (method, API path, JSON body) a confirmed action runs as. settings is the case's model settings."""
-    kind, params = row["action"], row["params"]
+def route(row, context):
+    """The (method, API path, JSON body) a confirmed action runs as, or Stale.
+
+    context holds what the card's case looks like now: its model settings, its links and the proposal a candidate
+    card names. A card whose preview no longer matches is refused rather than run on changed state.
+    """
+    kind, params, preview = row["action"], row["params"], row.get("preview") or {}
     case = f"cases/{params.get('case')}"
     if kind == "create_case":
         return "POST", "cases", {"id": params["case"], "title": params["title"]}
     if kind == "set_case_model":
-        role = params.get("role") or settings["role"]
-        tools = settings["tools"] if role == settings["role"] else sorted(local_model.ROLES[role])
+        settings = context["settings"]
+        current = model_preview(settings, params.get("role"))
+        if current != {key: preview.get(key) for key in ("role", "tools")}:
+            raise Stale("The case's model settings changed since this card was proposed. Ask again.")
         # Cloud permission stays as it is: only the case's Rules tab changes it.
         return "PUT", case + "/settings", {"model": params["model"], "allow_cloud": settings["allow_cloud"],
-                                           "role": role, "tools": tools}
+                                           "role": current["role"], "tools": current["tools"]}
     if kind == "add_question":
         return "POST", case + "/questions", {"text": params["text"], "outcome": params["outcome"],
                                              "artifacts": params.get("artifacts") or []}
@@ -315,12 +370,18 @@ def route(row, settings):
     if kind in ("pause_case", "resume_case"):
         return "POST", case + "/" + kind.split("_")[0], {}
     if kind in ("review_candidate", "record_candidate", "reject_candidate"):
-        # record_candidate records the proposal as it is stored: the card shows that stored claim.
-        return "POST", f"{case}/candidates/{params['candidate']}/{kind.split('_')[0]}", {}
+        current = context.get("candidate")
+        shown = {key: preview.get(key) for key in ("claim", "kind", "confidence")}
+        if not current or current["state"] != "proposed" or {key: current[key] for key in shown} != shown:
+            raise Stale("The proposed finding changed or was decided since this card was proposed.")
+        # A record card records exactly the claim, kind and confidence its card showed.
+        body = shown if kind == "record_candidate" else {}
+        return "POST", f"{case}/candidates/{params['candidate']}/{kind.split('_')[0]}", body
     if kind == "generate_report":
         return "POST", case + "/report", {}
     if kind == "link_cases":
-        return "PUT", case + "/links", {"cases": params["cases"]}
+        # The route replaces the link list, so a card adds to the links the case has now.
+        return "PUT", case + "/links", {"cases": list(dict.fromkeys(context["links"] + params["cases"]))}
     if kind == "ask_case_model":
         return "POST", case + "/chat", {"message": params["message"]}
     if kind == "cancel_task":
@@ -350,6 +411,7 @@ class Session:
         self.audience = "mcp" if models.is_cloud(config) else "local"
         self.session = uuid.uuid4().hex
         self.taint, self.inherited, self.proposed = set(), set(), []
+        self.cases_read = set()  # stamped on answers: a cloud model is not shown text about a local-only case
         self.calls = 0
 
     # -- access --
@@ -370,6 +432,13 @@ class Session:
     def active(self, record):
         return server.active_grant_ids(record, self.audience)
 
+    def blocked(self):
+        """Visible cases a cloud assistant may not read. Empty for a local assistant."""
+        from .forge_api import visible_cases
+        if self.audience != "mcp":
+            return set()
+        return {row["id"] for row in visible_cases(self.api.app) if not row.get("allow_cloud")}
+
     def all_active(self):
         """Active grant ids for this audience across every visible case. Grant ids are random, so one set serves."""
         from .forge_api import visible_cases
@@ -382,6 +451,8 @@ class Session:
         return active
 
     def note_read(self, name, case_id=None, folder_=None):
+        if case_id:
+            self.cases_read.add(case_id)
         audit(self.state, session=self.session, decision="assistant_read", tool=name, operator=self.operator,
               **({"case": case_id} if case_id else {}))
         if folder_ is not None:
@@ -437,10 +508,10 @@ class Session:
         queue = self.api.app.tasks.listing(limit=500)
         items = [{key: item[key] for key in WAIT_KEYS if key in item}
                  for item in waiting(self.state, cases, queue)["items"] if item.get("case") not in blocked]
+        shown = [task for task in queue if task.get("case") is None or self.readable_case(task["case"])]
         tasks = {"queued": sum(task["state"] == "queued" for task in queue),
-                 "running": [self.task_row(task) for task in queue if task["state"] == "running"][:5],
-                 "recent": [self.task_row(task) for task in queue
-                            if task.get("case") not in blocked][:10]}
+                 "running": [self.task_row(task) for task in shown if task["state"] == "running"][:5],
+                 "recent": [self.task_row(task) for task in shown][:10]}
         self.note_read("forge_status")
         return {"cases": rows, "waiting": items[:30], "tasks": tasks}, True, None
 
@@ -475,6 +546,9 @@ class Session:
                                      investigation.shown(row, "text", active, self.taint))
         reply["proposed_questions"] = [{"id": row["id"], "text": row["text"], "parent": row.get("parent")}
                                        for row in data["questions"] if row.get("state") == "proposed"][:20]
+        reply["inherited_findings"] = [row for row in reply["inherited_findings"]
+                                       if self.readable_case(row.get("case"))]
+        reply["links"] = [case_id for case_id in links(self.state, arguments["case"]) if self.readable_case(case_id)]
         self.note_read("case_investigation", arguments["case"], folder_)
         return reply, True, arguments["case"]
 
@@ -581,10 +655,25 @@ class Session:
             self.case(case_id)
         if kind == "set_case_model" and params["model"] not in {row["id"] for row in models.listing(self.state)}:
             raise Refused("unknown_model")
+        preview, touched = None, [case_id] if case_id else []
         if kind == "link_cases":
             for linked in params["cases"]:
                 self.case(linked)
+            before = links(self.state, case_id)
+            preview = {"links_before": before, "links_after": list(dict.fromkeys(before + params["cases"]))}
+            touched += params["cases"]
+        elif kind == "set_case_model":
+            from .forge_api import read_settings as case_settings
+            preview = model_preview(case_settings(self.state, case_id), params.get("role"))
+        elif kind in ("review_candidate", "record_candidate", "reject_candidate"):
+            view = candidate_view(self.state, case_id, params["candidate"])
+            if view is None:
+                raise Refused("unknown_candidate")
+            if view.pop("state") != "proposed":
+                raise Refused("candidate_decided")
+            preview = view
         row = {"id": uuid.uuid4().hex, "role": "action", "action": kind, "case": case_id, "params": params,
+               "preview": preview, "cases": sorted(set(touched)),
                "why": why, "label": ACTIONS[kind][2], "state": "proposed", "model": self.config["model"],
                "audience": self.audience, "grants": sorted(self.inherited | self.taint), "result": None,
                "error": None, "task": None, "decided_by": None, "decided_utc": None}
@@ -614,25 +703,42 @@ def action_note(row):
         note += " The operator confirmed it, but the Forge refused it: " + str(row.get("error"))[:300]
     elif row.get("state") == "dismissed":
         note += " The operator dismissed it."
+    elif row.get("state") == "running":
+        note += " The operator confirmed it, and its outcome is not recorded yet."
     else:
         note += " It still waits on the operator."
     return note
 
 
-def replay(adapter, history, active):
-    """Feed earlier rows under the excerpt rule. Returns the grants the replayed text drew on."""
+def segment(history, audience):
+    """The trailing rows written for this audience. Switching between a local and a cloud model starts a new segment,
+    so neither model is shown what was written for the other. A row without an audience ends the segment."""
+    rows = []
+    for row in reversed(history[-MAX_HISTORY:]):
+        if row.get("role") == "tool":
+            continue
+        if row.get("audience") != audience:
+            break
+        rows.append(row)
+    return rows[::-1]
+
+
+def replay(adapter, history, active, audience, blocked=frozenset()):
+    """Feed the current segment under the excerpt rule. blocked names cases this model may not read: text about them
+    is withheld. Returns the grants the replayed text drew on."""
     inherited = set()
-    for row in history[-MAX_HISTORY:]:
+    for row in segment(history, audience):
         role = row.get("role")
+        about_blocked = bool(set(row.get("cases") or []) & blocked)
         if role == "user" and isinstance(row.get("text"), str):
             adapter.user(row["text"])
         elif role == "assistant" and row.get("text"):
-            if models.replayable(row, active):
+            if models.replayable(row, active) and not about_blocked:
                 adapter.assistant_text(row["text"])
                 inherited.update(row["grants"])
             else:
                 adapter.assistant_text(models.WITHHELD)
-        elif role == "action":
+        elif role == "action" and not about_blocked:
             adapter.user(action_note(row))
     return inherited
 
@@ -650,7 +756,7 @@ def converse(api, operator, config, history, message):
         raise models.ModelError("The assistant does not allow cloud models. Allow them in its settings first.")
     session = Session(api, operator, config)
     adapter = models.ADAPTERS[config["provider"]](config, prompt(), specs())
-    session.inherited = replay(adapter, history, session.all_active())
+    session.inherited = replay(adapter, history, session.all_active(), session.audience, session.blocked())
     adapter.user(message)
     rows = []
     audit(api.state, session=session.session, decision="assistant_started", operator=operator,
@@ -658,10 +764,10 @@ def converse(api, operator, config, history, message):
 
     def finish(text, wrapup=False):
         grants = sorted(session.inherited | session.taint)
-        found = [{**row, "audience": session.audience, "grants": grants} if row["role"] == "assistant" else row
-                 for row in rows]
-        answer = {"role": "assistant", "text": text, "model": config["model"], "audience": session.audience,
-                  "grants": grants, **({"wrapup": True} if wrapup else {})}
+        stamp = {"audience": session.audience, "grants": grants, "cases": sorted(session.cases_read)}
+        found = [{**row, **stamp} if row["role"] == "assistant" else row for row in rows]
+        answer = {"role": "assistant", "text": text, "model": config["model"], **stamp,
+                  **({"wrapup": True} if wrapup else {})}
         audit(api.state, session=session.session, decision="assistant_completed", operator=operator,
               provider=config["provider"], cloud=cloud, calls=session.calls, proposed=len(session.proposed),
               **models.usage(adapter))

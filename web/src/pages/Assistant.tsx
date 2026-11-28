@@ -367,6 +367,8 @@ function ActionCard({ card, onDecided }: { card: AssistantAction; onDecided: () 
       if (decision === "confirm" && admit) {
         const label = source.trim();
         if (!file) throw new Error("Choose the file to admit first.");
+        const fresh = list<AssistantMessage>((await api.assistant()).messages).find((item) => item.role === "action" && item.id === card.id);
+        if (!fresh || (fresh as AssistantAction).state !== "proposed") throw new Error("This card was already decided.");
         if (!SOURCE_LABEL.test(label)) {
           throw new Error("The source label must start with a letter or digit and use only letters, digits, spaces and _ . / ( ) , -.");
         }
@@ -402,6 +404,7 @@ function ActionCard({ card, onDecided }: { card: AssistantAction; onDecided: () 
           </div>
         ))}
       </dl>
+      <Preview card={card} />
       <p className="small">
         <span className="muted">Model's reason (untrusted):</span> {txt(card.why)}
       </p>
@@ -449,6 +452,7 @@ function ActionCard({ card, onDecided }: { card: AssistantAction; onDecided: () 
           </button>
         </div>
       )}
+      {card.state === "running" && <p className="muted small">Running. The card updates when the Forge finishes.</p>}
       {card.state === "failed" && (
         <p className="msg-reason">
           <strong>The Forge refused it:</strong> {txt(card.error)}
@@ -477,5 +481,45 @@ function ActionCard({ card, onDecided }: { card: AssistantAction; onDecided: () 
         </p>
       )}
     </li>
+  );
+}
+
+/** What Confirm will do, as the Forge read it when the card was proposed. Confirm refuses if it has changed since. */
+function Preview({ card }: { card: AssistantAction }) {
+  const preview = isRecord(card.preview) ? card.preview : null;
+  if (!preview) return null;
+  if (card.action === "set_case_model") {
+    const tools = list<string>(preview.tools);
+    return (
+      <p className="small">
+        <strong>After Confirm:</strong> role <code>{txt(preview.role)}</code>, {tools.length} tool{tools.length === 1 ? "" : "s"}
+        {tools.length > 0 && ": "}
+        {tools.map((name) => (
+          <code key={name} className="spaced">
+            {name}
+          </code>
+        ))}
+        . It keeps the case's cloud permission and only the current tools that role allows.
+      </p>
+    );
+  }
+  if (card.action === "link_cases") {
+    return (
+      <p className="small">
+        <strong>Links now:</strong> {list<string>(preview.links_before).map(txt).join(", ") || "none"}.{" "}
+        <strong>After Confirm:</strong> {list<string>(preview.links_after).map(txt).join(", ")}.
+      </p>
+    );
+  }
+  return (
+    <div className="small stack-sm">
+      <p>
+        <strong>Proposed finding</strong> <span className="muted">(model text, untrusted)</span>: {txt(preview.claim)}
+      </p>
+      <p className="muted">
+        {txt(preview.kind)} · {txt(preview.confidence)} confidence · reference check {txt(preview.check) || "not run"}
+        {card.action === "record_candidate" && " · Confirm records exactly this claim."}
+      </p>
+    </div>
   );
 }
