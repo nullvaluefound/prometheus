@@ -95,7 +95,7 @@ def static(name, data, digest, options):
         if start >= len(data):
             output, failure = None, {"failed_step": None, "reason": "range_outside_artifact"}
         else:
-            output, failure = statics.run_recipe(chunk, options["recipe"])
+            output, failure = statics.run_recipe(chunk, options["recipe"], describe_only=name == "bytes_transform")
         summary.update({"failure": failure} if failure else {"output": statics.describe(output)})
         if name == "bytes_transform":
             return summary, None

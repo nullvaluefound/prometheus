@@ -63,7 +63,7 @@ export interface Grant {
   id: string;
   tool: string;
   artifact: string;
-  selector: Record<string, string | number>;
+  selector: Record<string, unknown>;
   audience: Audience;
   expires_utc: string;
 }
@@ -158,7 +158,7 @@ export interface GrantRequest {
   state: RequestState;
   tool: string;
   artifact: string;
-  selector: Record<string, string | number>;
+  selector: Record<string, unknown>;
   audience: Audience;
   created_utc: string;
   reason: string | null; // model-written, untrusted
@@ -326,7 +326,7 @@ export interface EvidenceRow {
   id: string;
   tool: string;
   artifact: string;
-  selector: Record<string, string | number>;
+  selector: Record<string, unknown>;
   excerpt: boolean;
   audience: Audience;
   utc: string;

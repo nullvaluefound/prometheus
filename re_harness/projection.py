@@ -299,11 +299,11 @@ def transform(value, arguments, view):
             raise invalid()
         result["failure"] = {"failed_step": step, "reason": failure["reason"]}
     else:
-        output = object_fields(value["output"], {"size", "sha256", "entropy", "printable_ratio", "magic"})
-        if output["magic"] not in MAGICS:
+        output = object_fields(value["output"], {"size", "entropy", "printable_ratio", "magic"})
+        if output["magic"] not in MAGICS or round(output["entropy"], 1) != output["entropy"] or \
+                round(output["printable_ratio"], 1) != output["printable_ratio"]:
             raise invalid()
-        result["output"] = {"size": number(output["size"], statics.MAX_OUTPUT),
-                            "sha256": text(output["sha256"], policy.DIGEST), "entropy": entropy(output["entropy"]),
+        result["output"] = {"size": number(output["size"], statics.MAX_OUTPUT), "entropy": entropy(output["entropy"]),
                             "printable_ratio": ratio(output["printable_ratio"]), "magic": output["magic"]}
     if view:
         window = object_fields(value["view"], {"skip", "bytes"})
@@ -374,7 +374,7 @@ def pe_structure(value):
         raise invalid()
     resources = value["resources"]
     if not isinstance(resources, dict) or len(resources) > 64 or not all(
-            policy.match(key, r"[0-9]{1,5}|named") for key in resources):
+            policy.match(key, r"[0-9]{1,5}|named|large_id") for key in resources):
         raise invalid()
     hints = listed(value["hints"], len(PE_HINTS))
     if not set(hints) <= PE_HINTS or len(set(hints)) != len(hints):

@@ -21,6 +21,11 @@ from . import api_names
 MAX_RANGE = 1024 * 1024  # input bytes one recipe reads
 MAX_OUTPUT = 8 * 1024 * 1024  # bytes one recipe may produce
 VIEW_BYTES = 1024  # output bytes bytes_view shows: 64 hexdump rows fit the excerpt budget
+# bytes_transform describes an output without a grant, so the description must not act as an oracle on a few
+# model-chosen bytes: no exact hash, nothing below this size, and coarse entropy and printable ratio.
+MIN_DESCRIBED = 64
+MAX_SECTION_SAMPLE = 1024 * 1024  # bytes of each section whose entropy is measured
+MAX_CANDIDATES = 200000  # signature hits carving checks before it reports truncation
 MAX_STEPS = 8
 MAX_ROWS = 5000  # rows a scan keeps before it reports truncation
 HASH_SCAN_BYTES = 16 * 1024 * 1024
@@ -30,7 +35,7 @@ OPS = ("base64", "base64url", "hex", "xor", "add", "sub", "rol", "ror", "rc4", "
 KEYED = frozenset({"xor", "add", "sub", "rc4"})
 COUNTED = frozenset({"rol", "ror"})
 STEP_ERRORS = ("invalid_base64", "invalid_hex", "invalid_utf16", "decompress_failed", "incomplete_stream",
-               "output_too_large", "empty_input")
+               "output_too_large", "empty_input", "too_small_to_describe")
 
 
 class StepError(ValueError):
@@ -78,17 +83,22 @@ TYPES = ("pe", "elf", "macho", "macho_fat", "java_class", "zip", "ole", "pdf", "
          "rar", "cab", "png", "jpeg", "gif", "lnk", "dex", "wasm", "sqlite", "onenote")
 
 
-def pe_at(data, offset):
+def pe_at(data, offset, limit=0x1000):
     """True when a plausible PE header starts at offset: MZ, then PE\\0\\0 at e_lfanew inside the data."""
     if data[offset:offset + 2] != b"MZ" or offset + 0x40 > len(data):
         return False
     lfanew = struct.unpack_from("<I", data, offset + 0x3C)[0]
-    return 0x40 <= lfanew <= 0x1000 and data[offset + lfanew:offset + lfanew + 4] == b"PE\x00\x00"
+    return 0x40 <= lfanew <= limit and data[offset + lfanew:offset + lfanew + 4] == b"PE\x00\x00"
+
+
+def is_pe(data):
+    """A PE at offset 0, wherever its header sits in the file."""
+    return pe_at(data, 0, limit=max(len(data) - 4, 0x40))
 
 
 def type_at(data, offset):
     """The Forge label of the file type that starts at offset, or None."""
-    if pe_at(data, offset):
+    if pe_at(data, offset) or (offset == 0 and is_pe(data)):
         return "pe"
     head = data[offset:offset + 16]
     for label, signature in SIGNATURES:
@@ -113,18 +123,19 @@ def magic(data):
 
 def carve(data):
     """[{offset, type}] of every embedded file signature, sorted by offset, and whether the scan was capped."""
-    found = set()
+    found, checked = set(), 0
     starts = [b"MZ", b"\xca\xfe\xba\xbe", b"BZh", b"\xff\xd8\xff", b"\x1f\x8b\x08"] + [
         signature for _, signature in SIGNATURES]
     for start in starts:
         index = data.find(start)
-        while index != -1 and len(found) <= MAX_ROWS:
+        while index != -1 and len(found) <= MAX_ROWS and checked < MAX_CANDIDATES:
+            checked += 1
             label = type_at(data, index)
             if label:
                 found.add((index, label))
             index = data.find(start, index + 1)
     rows = [{"offset": offset, "type": label} for offset, label in sorted(found)]
-    return rows[:MAX_ROWS], len(rows) > MAX_ROWS
+    return rows[:MAX_ROWS], len(rows) > MAX_ROWS or checked >= MAX_CANDIDATES
 
 
 # ---- Recipes --------------------------------------------------------------------------------------------------
@@ -231,8 +242,11 @@ def apply(step, data):
     raise ValueError("unknown_step")
 
 
-def run_recipe(data, steps):
-    """(output, None) or (None, {failed_step, reason})."""
+def run_recipe(data, steps, describe_only=False):
+    """(output, None) or (None, {failed_step, reason}). With describe_only, input and output under MIN_DESCRIBED
+    bytes fail, so a description never characterises a handful of bytes."""
+    if describe_only and len(data) < MIN_DESCRIBED:
+        return None, {"failed_step": None, "reason": "too_small_to_describe"}
     for index, step in enumerate(steps):
         try:
             data = apply(step, data)
@@ -240,12 +254,15 @@ def run_recipe(data, steps):
             return None, {"failed_step": index, "reason": str(error)}
         if len(data) > MAX_OUTPUT:
             return None, {"failed_step": index, "reason": "output_too_large"}
+    if describe_only and len(data) < MIN_DESCRIBED:
+        return None, {"failed_step": None, "reason": "too_small_to_describe"}
     return data, None
 
 
 def describe(data):
-    return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "entropy": entropy(data),
-            "printable_ratio": printable_ratio(data), "magic": magic(data)}
+    """Size, file type, entropy to one decimal and printable ratio in tenths. Never a hash of the bytes."""
+    return {"size": len(data), "entropy": round(entropy(data), 1),
+            "printable_ratio": math.floor(printable_ratio(data) * 10) / 10, "magic": magic(data)}
 
 
 def hexdump(data):
@@ -269,7 +286,8 @@ def string_search(data, query, encoding, ignore_case):
         needles.append(("utf16le", query.encode("utf-16-le")))
     rows = []
     for label, needle in needles:
-        pattern = re.compile(re.escape(needle), re.IGNORECASE if ignore_case else 0)
+        # A lookahead finds overlapping occurrences too: "AAAA" in "AAAAAAAA" at 0 through 4.
+        pattern = re.compile(b"(?=" + re.escape(needle) + b")", re.IGNORECASE if ignore_case else 0)
         for found in pattern.finditer(data):
             rows.append({"offset": found.start(), "encoding": label})
             if len(rows) > MAX_ROWS:
@@ -488,9 +506,10 @@ def pe_structure(data):
         return {"parsed": False, "limitation": "pefile_unavailable"}
     try:
         pe = pefile.PE(data=data, fast_load=True)
+        # The DEBUG directory is not parsed: its declared size can make pefile allocate gigabytes.
         pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY[key] for key in (
             "IMAGE_DIRECTORY_ENTRY_IMPORT", "IMAGE_DIRECTORY_ENTRY_EXPORT", "IMAGE_DIRECTORY_ENTRY_RESOURCE",
-            "IMAGE_DIRECTORY_ENTRY_TLS", "IMAGE_DIRECTORY_ENTRY_DEBUG", "IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR")])
+            "IMAGE_DIRECTORY_ENTRY_TLS")])
     except Exception:  # pefile raises many types on malformed input
         return {"parsed": False, "limitation": "pe_parse_failed"}
     header = pe.OPTIONAL_HEADER
@@ -506,14 +525,19 @@ def pe_structure(data):
     functions = sum(len(entry_.imports) for entry_ in imports)
     resources = {}
     for entry_ in getattr(getattr(pe, "DIRECTORY_ENTRY_RESOURCE", None), "entries", []) or []:
-        key = str(entry_.id) if entry_.id is not None else "named"
+        key = "named" if entry_.id is None else str(entry_.id) if entry_.id <= 0xFFFF else "large_id"
         count = len(getattr(getattr(entry_, "directory", None), "entries", []) or [])
         resources[key] = resources.get(key, 0) + max(count, 1)
     tls_callbacks = 0
     tls = getattr(pe, "DIRECTORY_ENTRY_TLS", None)
     if tls is not None and tls.struct.AddressOfCallBacks:
         try:
-            offset = pe.get_offset_from_rva(tls.struct.AddressOfCallBacks - header.ImageBase)
+            rva = tls.struct.AddressOfCallBacks - header.ImageBase
+            if rva < 0:
+                raise ValueError("callbacks below the image base")
+            offset = pe.get_offset_from_rva(rva)
+            if offset is None or offset < 0:
+                raise ValueError("callbacks outside the file")
             width = 8 if pe.PE_TYPE == pefile.OPTIONAL_HEADER_MAGIC_PE_PLUS else 4
             while tls_callbacks < 64 and offset + width <= len(data) and \
                     int.from_bytes(data[offset:offset + width], "little"):
@@ -528,7 +552,7 @@ def pe_structure(data):
         imphash = pe.get_imphash() or None
     except Exception:
         imphash = None
-    high = sum(1 for section in sections if section.get_entropy() > 7.2)
+    high = sum(1 for value in section_entropies(pe) if value > 7.2)
     wx = sum(1 for section in sections if section.Characteristics & executable and section.Characteristics & writable)
     hints = []
     if entry_index is None:
@@ -575,9 +599,24 @@ def pe_structure(data):
 def structure(data):
     result = {"size": len(data), "magic": magic(data), "entropy": entropy(data[:MAX_OUTPUT]),
               "entropy_profile": entropy_profile(data)}
-    if pe_at(data, 0):
+    if is_pe(data):
         result["pe"] = pe_structure(data)
     return result
+
+
+def section_entropies(pe, limit=96):
+    """Entropy of the first MAX_SECTION_SAMPLE bytes of up to limit sections, each distinct range measured once:
+    pefile allows 2048 sections, which can all span the whole file."""
+    seen, values = {}, []
+    for section in pe.sections[:limit]:
+        key = (section.PointerToRawData, section.SizeOfRawData)
+        if key not in seen:
+            try:
+                seen[key] = entropy(section.get_data(length=min(section.SizeOfRawData, MAX_SECTION_SAMPLE)) or b"")
+            except Exception:  # a section outside the file
+                seen[key] = 0.0
+        values.append(seen[key])
+    return values
 
 
 @functools.lru_cache(maxsize=4)
@@ -585,23 +624,26 @@ def _pe_layout(digest, data):
     try:
         import pefile
         pe = pefile.PE(data=data, fast_load=True)
-        return pe.OPTIONAL_HEADER.ImageBase, [(s.PointerToRawData, s.SizeOfRawData, s.VirtualAddress)
-                                              for s in pe.sections]
+        bits = 64 if pe.PE_TYPE == pefile.OPTIONAL_HEADER_MAGIC_PE_PLUS else 32
+        # pefile's adjusted pointers: file alignment rounds PointerToRawData down, as the loader does.
+        return pe.OPTIONAL_HEADER.ImageBase, bits, [
+            (s.get_PointerToRawData_adj(), s.SizeOfRawData, s.get_VirtualAddress_adj()) for s in pe.sections]
     except Exception:
         return None
 
 
 def virtual_address(data, offset, digest=""):
-    """The VA a file offset loads at, as 0x hex, for a PE whose sections map it; else None."""
-    if not pe_at(data, 0):
+    """The VA a file offset loads at, as 0x hex within the pointer width, for a PE section that maps it; else None."""
+    if not is_pe(data):
         return None
     layout = _pe_layout(digest or hashlib.sha256(data[:4096]).hexdigest(), data)
     if layout is None:
         return None
-    base, sections = layout
+    base, bits, sections = layout
     for raw, size, rva in sections:
         if raw <= offset < raw + size:
-            return hex(base + rva + offset - raw)
+            value = base + rva + offset - raw
+            return hex(value) if value < 1 << bits else None
     return None
 
 

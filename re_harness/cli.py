@@ -118,10 +118,15 @@ def action_options(args):
         # A grant for an exact call, such as an approved request, names every argument of that call.
         return policy.validate(args.tool, args.arguments)
     if isinstance(getattr(args, "arguments", None), str):
+        if any(getattr(args, key, None) is not None for key in ("address", "offset", "limit")):
+            raise policy.Denied("arguments_and_selector")
         try:
-            return policy.validate(args.tool, json.loads(args.arguments))
+            values = policy.validate(args.tool, json.loads(args.arguments))
         except ValueError as error:
             raise policy.Denied("invalid_arguments") from error
+        if values["artifact"] != args.artifact:
+            raise policy.Denied("artifact_mismatch")
+        return values
     values = {"artifact": args.artifact}
     for key in ("address", "offset", "limit"):
         value = getattr(args, key, None)

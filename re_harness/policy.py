@@ -93,6 +93,18 @@ EXTRA = {
 }
 
 
+# Arguments a model writes as free text or chooses byte by byte. They can carry what a model read under a grant.
+FREE_FORM = frozenset({"query", "recipe", "hashes", "rule"})
+
+
+def audit_arguments(arguments):
+    """The arguments as the audit keeps them: free-form fields as a SHA-256, everything else as it is."""
+    import hashlib
+    import json
+    return {key: ({"sha256": hashlib.sha256(json.dumps(value, sort_keys=True).encode("utf-8")).hexdigest()}
+                  if key in FREE_FORM else value) for key, value in arguments.items()}
+
+
 class Denied(ValueError):
     """An intent outside the tool contract."""
 
