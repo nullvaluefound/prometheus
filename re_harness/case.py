@@ -167,7 +167,12 @@ def pe_metadata(data):
     except ImportError:
         return dict(limitation="Install pefile on the analysis machine for PE metadata")
     try:
-        pe = pefile.PE(data=data)
+        # No DEBUG directory parse, and bounded section entropy: hostile headers must not exhaust the worker.
+        pe = pefile.PE(data=data, fast_load=True)
+        pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY[key] for key in (
+            "IMAGE_DIRECTORY_ENTRY_IMPORT", "IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT", "IMAGE_DIRECTORY_ENTRY_RESOURCE")])
+        from .statics import section_entropies
+        entropies = section_entropies(pe)
         imports = {}
         for entry in getattr(pe, "DIRECTORY_ENTRY_IMPORT", []) + getattr(pe, "DIRECTORY_ENTRY_DELAY_IMPORT", []):
             imports[entry.dll.decode("ascii", "replace")] = [
@@ -187,8 +192,9 @@ def pe_metadata(data):
                     sections=[dict(name=s.Name.rstrip(b"\0").decode("ascii", "replace"),
                                    rva=hex(s.VirtualAddress), offset=s.PointerToRawData,
                                    raw_size=s.SizeOfRawData, virtual_size=s.Misc_VirtualSize,
-                                   flags=hex(s.Characteristics), entropy=round(s.get_entropy(), 3))
-                              for s in pe.sections])
+                                   flags=hex(s.Characteristics),
+                                   entropy=round(entropies[index], 3) if index < len(entropies) else 0.0)
+                              for index, s in enumerate(pe.sections)])
     except Exception as error:
         return dict(parse_error=str(error))
 

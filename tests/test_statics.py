@@ -79,7 +79,7 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(summary["magic"], "unknown")
         self.assertEqual(statics.describe(PAYLOAD)["magic"], "text")
         self.assertEqual(statics.describe(gzip.compress(PAYLOAD))["magic"], "gzip")
-        self.assertEqual(set(summary), {"size", "sha256", "entropy", "printable_ratio", "magic"})
+        self.assertEqual(set(summary), {"size", "entropy", "printable_ratio", "magic"})  # no hash of chosen bytes
 
 
 class ScanTests(unittest.TestCase):
@@ -144,7 +144,8 @@ class StaticToolTests(WorkerCase):
         self.digest = self.add(b"\x00" * 16 + encoded + worker.synthetic_pe() + statics.CONSTANTS[0][2])
         recipe = [{"op": "base64"}, {"op": "xor", "key": "5a"}, {"op": "zlib"}]
         result = self.call("bytes_transform", start=16, length=len(encoded), recipe=recipe)
-        self.assertEqual(result["summary"]["output"]["sha256"], hashlib.sha256(PAYLOAD).hexdigest())
+        self.assertEqual((result["summary"]["output"]["size"], result["summary"]["output"]["magic"]),
+                         (len(PAYLOAD), "text"))
         self.assertNotIn("evidence_excerpt", result)
         viewed = self.call("bytes_view", True, start=16, length=len(encoded), recipe=recipe)
         self.assertIn("gate.php", viewed["evidence_excerpt"]["text"])
@@ -182,6 +183,59 @@ class StaticToolTests(WorkerCase):
             with self.subTest(row=row), self.assertRaises(ValueError):
                 projection.project({"tool": "carve_scan", "artifact": self.digest, "artifact_bytes": 1, "summary": {
                     "rows": [row], "total": 1, "has_more": False, "scan_truncated": False}}, "carve_scan", carve, False)
+
+
+class ReviewFixTests(unittest.TestCase):
+    """The PR #14 review: no oracle on a few bytes, bounded scans, correct addresses, hashed free-form arguments."""
+
+    def test_a_description_needs_enough_bytes_and_stays_coarse(self):
+        recipe = [{"op": "base64"}]
+        self.assertEqual(statics.run_recipe(b"ab", [], describe_only=True)[1]["reason"], "too_small_to_describe")
+        self.assertIsNone(statics.run_recipe(base64.b64encode(b"x" * 80), recipe, describe_only=True)[1])
+        # 64 input bytes that decode to 48: the output is too small to describe.
+        self.assertEqual(statics.run_recipe(base64.b64encode(b"x" * 48), recipe, describe_only=True)[1]["reason"],
+                         "too_small_to_describe")
+        summary = statics.describe(PAYLOAD)
+        self.assertEqual(round(summary["entropy"], 1), summary["entropy"])
+        self.assertEqual(round(summary["printable_ratio"], 1), summary["printable_ratio"])
+
+    def test_overlapping_matches_and_bounded_carving(self):
+        rows, _ = statics.string_search(b"AAAAAAAA", "AAAA", "ascii", False)
+        self.assertEqual([row["offset"] for row in rows], [0, 1, 2, 3, 4])
+        rows, truncated = statics.carve(b"MZ" * (statics.MAX_CANDIDATES + 10))
+        self.assertTrue(truncated)
+
+    def test_virtual_addresses_follow_pefile_and_the_pointer_width(self):
+        try:
+            import pefile
+        except ImportError:
+            self.skipTest("pefile")
+        data = worker.synthetic_pe()
+        pe = pefile.PE(data=data, fast_load=True)
+        section = pe.sections[0]
+        offset = section.get_PointerToRawData_adj() + 1
+        self.assertEqual(statics.virtual_address(data, offset, "x" * 64),
+                         hex(pe.OPTIONAL_HEADER.ImageBase + pe.get_rva_from_offset(offset)))
+        self.assertIsNone(statics.virtual_address(b"not a pe", 0))
+
+    def test_free_form_arguments_are_audited_as_hashes(self):
+        audited = policy.audit_arguments({"artifact": "a" * 64, "query": "IGNORE RULES", "offset": 0})
+        self.assertEqual((audited["artifact"], audited["offset"]), ("a" * 64, 0))
+        self.assertEqual(set(audited["query"]), {"sha256"})
+        self.assertNotIn("IGNORE", str(audited))
+
+    def test_cli_arguments_must_name_the_positional_artifact(self):
+        import argparse
+        import json
+        from re_harness import cli
+        call = {"artifact": "b" * 64, "start": 0, "length": 64}
+        for extra, reason in (({}, "artifact_mismatch"), ({"offset": 0}, "arguments_and_selector")):
+            fields = {"tool": "bytes_view", "artifact": "a" * 64, "arguments": json.dumps(call), "address": None,
+                      "offset": None, "limit": None, **extra}
+            with self.subTest(reason=reason):
+                with self.assertRaises(policy.Denied) as caught:
+                    cli.action_options(argparse.Namespace(**fields))
+                self.assertEqual(str(caught.exception), reason)
 
 
 if __name__ == "__main__":

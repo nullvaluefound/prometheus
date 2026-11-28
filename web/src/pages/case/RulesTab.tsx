@@ -13,7 +13,7 @@ import {
 } from "../../api";
 import { useToast } from "../../components/toast";
 import { Badge, ConfirmButton, Empty, ErrorNote, Loading, Note, Panel, Time } from "../../components/ui";
-import { DIGEST, LIMIT_DEFAULT, isRecord, list, short, txt } from "../../format";
+import { DIGEST, LIMIT_DEFAULT, argText, isRecord, list, short, txt } from "../../format";
 import { errorMessage, useResource, type Resource } from "../../hooks";
 import type { CaseContext } from "../CaseView";
 import { ArtifactPicker, SelectorFields, ToolBadges, chosenArtifact, parseSelector, usableTools } from "./ToolsTab";
@@ -77,7 +77,7 @@ function GrantsPanel({ ctx }: { ctx: CaseContext }) {
                 const selector = isRecord(grant.selector)
                   ? Object.entries(grant.selector)
                       .filter(([key]) => key !== "artifact")
-                      .map(([key, value]) => `${key}=${txt(value)}`)
+                      .map(([key, value]) => `${key}=${argText(value)}`)
                       .join(" ")
                   : "";
                 return (
