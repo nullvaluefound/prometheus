@@ -303,6 +303,20 @@ export interface Investigation {
   runs?: InvestigationRun[];
   links?: { case: string; linked_by: string; refreshed_utc: string }[];
   inherited?: { case: string; finding: string; kind: string; confidence: string; claim: string; artifacts: string[] }[];
+  iocs?: Ioc[];
+}
+
+/** An indicator a model recorded with record_ioc. Its value is sample text, checked against its cited evidence. */
+export interface Ioc extends Authored {
+  id: string;
+  type: string;
+  value: string;
+  artifact: string;
+  address: string | null;
+  offset: number | null;
+  evidence: string[];
+  note: string | null;
+  lead: string | null;
 }
 
 export interface Lesson {

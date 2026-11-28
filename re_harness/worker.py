@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import struct
@@ -127,6 +128,55 @@ def static(name, data, digest, options):
             "scan_truncated": truncated, **extra}, None
 
 
+MAX_RULE_ARTIFACTS = 64
+MAX_RULE_ROWS = 64
+
+
+def yara_error(error):
+    """A compiler diagnostic as a Forge label and a line number. The message itself is not returned."""
+    message = str(error).lower()
+    line = re.search(r"line (\d+)", message)
+    kinds = (("yara_module_not_allowed", "module_not_allowed"), ("unknown module", "module_not_allowed"),
+             ("include", "include_forbidden"), ("too_large", "too_large"),
+             ("undefined identifier", "undefined_identifier"), ("undefined string", "undefined_identifier"),
+             ("duplicated", "duplicate_identifier"), ("hex string", "invalid_hex_string"),
+             ("regular expression", "invalid_regex"), ("unreferenced string", "unreferenced_string"),
+             ("syntax error", "syntax_error"))
+    kind = next((label for needle, label in kinds if needle in message), "other")
+    return {"compiled": False, "error": kind, "line": int(line[1]) if line and int(line[1]) < 100000 else None}
+
+
+def yara_test(target, rule):
+    """Compile a model-written rule with the operator rules' guards and scan every artifact in the case."""
+    import yara
+
+    try:
+        rules = providers.yara_compile(rule.encode("ascii"))
+    except (yara.Error, ValueError, UnicodeError) as error:
+        return yara_error(error)
+    data = case.read_case(ROOT)
+    digests = sorted(data["artifacts"], key=lambda digest: digest != target)[:MAX_RULE_ARTIFACTS]
+    rows, errors = [], 0
+    for digest in digests:
+        try:
+            path = case.artifact_path(ROOT, digest)
+            matches = providers.yara_match(rules, filepath=str(path))
+        except (yara.Error, OSError, ValueError):
+            errors += 1
+            continue
+        for item in matches:
+            if not policy.match(item.rule, policy.YARA_IDENTIFIER):
+                continue
+            strings = [{"identifier": found.identifier, "instances": len(found.instances),
+                        "offsets": [hit.offset for hit in found.instances[:8]]}
+                       for found in item.strings[:16] if policy.match(found.identifier, policy.YARA_STRING)]
+            rows.append({"artifact": digest, "rule": item.rule, "strings": strings})
+    return {"compiled": True, "rules": len(list(rules)), "artifacts_scanned": len(digests), "scan_errors": errors,
+            "target_matched": any(row["artifact"] == target for row in rows),
+            "other_artifacts_matched": len({row["artifact"] for row in rows} - {target}),
+            "matches": rows[:MAX_RULE_ROWS], "matches_truncated": len(rows) > MAX_RULE_ROWS}
+
+
 def case_rules(digest):
     if not policy.match(digest, policy.DIGEST):
         raise ValueError("invalid_worker_request")
@@ -153,6 +203,8 @@ def analyze(request, full=False):
         summary, raw = providers.artifact_imports(path, options), None
     elif name in STATIC_TOOLS:
         summary, raw = static(name, path.read_bytes(), digest, options)
+    elif name == "test_yara_rule":
+        summary, raw = yara_test(digest, options["rule"]), None
     elif name.startswith("artifact_"):
         summary, raw = triage(name, path, digest, hashes, options)
     elif name == "yara_scan":

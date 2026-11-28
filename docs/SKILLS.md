@@ -20,6 +20,7 @@ Skills advise; code enforces. Every rule that must hold is in the broker, the in
 | `decode-and-config` | finding encoded blobs, choosing a `bytes_transform` recipe, reading the result, recording a config | native, evidence, review |
 | `crypto-and-hashing` | crypto and hashing constants, resolving hashed imports, telling real API hashing from coincidence | native, evidence, review |
 | `anti-analysis` | anti-debug, anti-VM, sandbox checks, AMSI and ETW patching, unhooking, prompt injection aimed at AI, and what to detect | native, evidence, review |
+| `detection-engineering` | anchoring a YARA rule on recorded facts, testing it with `test_yara_rule`, handing it to the operator with detection ideas | native, evidence, review |
 
 Skills that point at a tool or skill a role lacks say to skip that step, and a test checks that every skill a role can load names only skills that role can load, unless the line names a tool the role lacks.
 

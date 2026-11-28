@@ -7,17 +7,18 @@ import re
 from . import boundary, investigation, policy, runtime, server
 
 # Case-state tools dispatch through the broker like sample tools, with no worker run (investigation.py).
-NOTES = {"case_overview", "lead_detail", "add_lead", "record_observation", "update_plan"}
+NOTES = {"case_overview", "lead_detail", "add_lead", "record_observation", "update_plan", "search_evidence",
+         "coverage", "record_ioc"}
 # Byte-level tools: structure and carving for triage; decoding, search and constants for analysis and review.
 TRIAGE_BYTES = {"artifact_structure", "carve_scan", "string_search", "crypto_constants"}
-BYTES = TRIAGE_BYTES | {"bytes_transform", "bytes_view", "api_hash_resolve"}
+BYTES = TRIAGE_BYTES | {"bytes_transform", "bytes_view", "api_hash_resolve", "test_yara_rule"}
 ROLES = {
     "intake": {"artifact_summary", "artifact_strings", "yara_scan", "capa_triage"} | TRIAGE_BYTES | NOTES,
     "native": set(policy.TOOLS) | set(investigation.TOOLS),
     "evidence": {"artifact_summary", "artifact_strings", "artifact_imports", "ghidra_functions", "ghidra_xrefs",
                  "yara_scan", "capa_triage"} | BYTES | set(investigation.TOOLS),
     "review": {"artifact_summary", "artifact_imports", "ghidra_functions", "ghidra_xrefs", "yara_scan", "capa_triage",
-               "case_overview", "lead_detail"} | BYTES,
+               "case_overview", "lead_detail", "search_evidence", "coverage"} | BYTES,
 }
 
 

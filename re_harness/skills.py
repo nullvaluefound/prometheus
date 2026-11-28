@@ -25,7 +25,7 @@ SCHEMA = {"type": "object", "properties": {"name": {"type": "string", "pattern":
 TRIAGE = ("static-triage", "pe-triage", "elf-triage", "string-triage", "capa-yara", "recording-evidence",
           "packing-and-entropy")
 # Byte-level procedures: decoding recipes, crypto and API hashing, evasion.
-BYTES = ("decode-and-config", "crypto-and-hashing", "anti-analysis")
+BYTES = ("decode-and-config", "crypto-and-hashing", "anti-analysis", "detection-engineering")
 # The static-re-* and static-malware-re skills describe the operator workflow for external MCP clients. They are not
 # procedures a Forge model can follow with its tools, so no model role lists them.
 VISIBLE = {

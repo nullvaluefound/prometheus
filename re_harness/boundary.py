@@ -50,6 +50,11 @@ GUIDANCE = {
     "invalid_encoding": "Use encoding both, ascii or utf16le.",
     "invalid_ignore_case": "Use ignore_case true or false.",
     "invalid_hashes": "Give up to 64 integers from 0 to 4294967295, or leave hashes out to scan the artifact.",
+    "ioc_not_in_evidence": "The value must appear in a cited tool result for this artifact, exactly as that result "
+                           "shows it. Cite the evidence id whose result contains it, or record an observation instead.",
+    "invalid_value": "A hash indicator must be hex of its length (md5 32, sha1 40, sha256 64), and an ip must be an "
+                     "IPv4 or IPv6 address.",
+    "invalid_rule": "Send the YARA rule as plain text of up to 16384 printable characters.",
     "invalid_fields": "Send exactly the fields in the tool's schema.",
     "invalid_artifact": "Name an artifact by its lowercase SHA-256 from this case.",
     "invalid_address": "Give the address as 0x followed by hexadecimal digits.",
