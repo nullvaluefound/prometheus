@@ -68,8 +68,9 @@ TOOLS = {
                      "(external relationships), pdf (URIs, Launch targets, JavaScript), rtf (object classes) or "
                      "shortcut (target, arguments, working directory). skip pages through a long part.",
     "test_yara_rule": "Compile a YARA rule you wrote and run it over every artifact in the case. Returns whether it "
-                      "compiled (or the error kind and line), and which artifacts it matched, with rule names, string "
-                      "ids and offsets. Never the matched bytes. The operator imports a rule that works.",
+                      "compiled (or the error kind and line), whether it matched the artifact you named and how many "
+                      "other artifacts it matched. Which rules and strings matched, and where, need an operator grant "
+                      "because a rule's conditions can read the sample's bytes. The operator imports a rule that works.",
     "api_hash_resolve": "Name the Windows APIs a sample resolves by hash. Give up to 64 32-bit values from the "
                         "decompilation, or none to scan the artifact. Each match names the algorithm, DLL and API "
                         "from the Forge's list. Two APIs can share a value, so treat a match as a lead.",
@@ -80,7 +81,7 @@ PAGED = {"artifact_strings", "ghidra_functions", "ghidra_xrefs", "yara_scan", "c
 EXCERPT_ONLY = {"ghidra_decompile", "rea_decompile", "artifact_imports", "bytes_view", "document_view"}
 # Tools whose results are numbers, offsets and Forge labels only. No grant applies to them, and none is needed.
 METADATA_ONLY = {"artifact_summary", "artifact_structure", "bytes_transform", "carve_scan", "string_search",
-                 "crypto_constants", "api_hash_resolve", "test_yara_rule", "document_triage"}
+                 "crypto_constants", "api_hash_resolve", "document_triage"}
 MAX_TEST_RULE = 16384
 YARA_ERRORS = ("syntax_error", "undefined_identifier", "duplicate_identifier", "invalid_hex_string", "invalid_regex",
                "unreferenced_string", "module_not_allowed", "include_forbidden", "too_large", "other")
