@@ -54,6 +54,19 @@ Call it when your facts answer part of a question. Cite the observations it rest
 | `counterevidence` | Anything against the claim, including the benign reading: installers, updaters, debuggers, security tools and commercial protectors use the same APIs and packers. Or "None seen." |
 | `question` | The question id it answers. |
 
+## record_ioc: one indicator per call
+
+Record each indicator a tool result shows, as well as the observation that explains it:
+
+```json
+{"artifact": "<sha256>", "type": "url", "value": "http://example.invalid/gate.php", "evidence": ["<evidence_id>"], "address": "0x401200", "note": "decoded config, field 1"}
+```
+
+- `type`: `domain`, `ip`, `url`, `email`, `md5`, `sha1`, `sha256`, `mutex`, `registry_key`, `file_path`, `user_agent`, `named_pipe`, `service_name`, `crypto_key` or `other`.
+- `value` must appear in the cited evidence for that artifact, as the result shows it. Defanged and plain forms both match. It is refused with `ioc_not_in_evidence` otherwise.
+- An excerpt-bearing evidence id counts only while its grant is active.
+- The same type, value and artifact again returns the existing id.
+
 ## The reference check
 
 Every proposal is checked. It fails when:

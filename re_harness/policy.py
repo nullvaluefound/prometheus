@@ -60,6 +60,10 @@ TOOLS = {
     "crypto_constants": "Page the offsets of known cryptographic and hashing constants: AES, SM4, DES, SHA-1, "
                         "SHA-2, MD5, CRC32, ChaCha and Salsa, Blowfish, TEA, RC5, FNV, Murmur, base64 alphabets "
                         "and RC4 identity tables.",
+    "test_yara_rule": "Compile a YARA rule you wrote and run it over every artifact in the case. Returns whether it "
+                      "compiled (or the error kind and line), whether it matched the artifact you named and how many "
+                      "other artifacts it matched. Which rules and strings matched, and where, need an operator grant "
+                      "because a rule's conditions can read the sample's bytes. The operator imports a rule that works.",
     "api_hash_resolve": "Name the Windows APIs a sample resolves by hash. Give up to 64 32-bit values from the "
                         "decompilation, or none to scan the artifact. Each match names the algorithm, DLL and API "
                         "from the Forge's list. Two APIs can share a value, so treat a match as a lead.",
@@ -71,6 +75,9 @@ EXCERPT_ONLY = {"ghidra_decompile", "rea_decompile", "artifact_imports", "bytes_
 # Tools whose results are numbers, offsets and Forge labels only. No grant applies to them, and none is needed.
 METADATA_ONLY = {"artifact_summary", "artifact_structure", "bytes_transform", "carve_scan", "string_search",
                  "crypto_constants", "api_hash_resolve"}
+MAX_TEST_RULE = 16384
+YARA_ERRORS = ("syntax_error", "undefined_identifier", "duplicate_identifier", "invalid_hex_string", "invalid_regex",
+               "unreferenced_string", "module_not_allowed", "include_forbidden", "too_large", "other")
 STEP = {"type": "object", "properties": {
     "op": {"type": "string", "enum": list(statics.OPS)},
     "key": {"type": "string", "pattern": "^(?:[0-9a-f]{2}){1,64}$", "description": "hex bytes for xor, add, sub, rc4"},
@@ -87,6 +94,8 @@ EXTRA = {
     "string_search": ({"query": {"type": "string", "pattern": "^[ -~]{4,64}$"},
                        "encoding": {"type": "string", "enum": ["both", "ascii", "utf16le"], "default": "both"},
                        "ignore_case": {"type": "boolean", "default": False}}, ["query"]),
+    "test_yara_rule": ({"rule": {"type": "string", "pattern": "^[\\t\\n\\r -~]{1,%d}$" % MAX_TEST_RULE}},
+                       ["rule"]),
     "api_hash_resolve": ({"hashes": {"type": "array", "items": {"type": "integer", "minimum": 0,
                                                                 "maximum": 0xFFFFFFFF},
                                      "maxItems": 64, "default": []}}, []),

@@ -406,6 +406,24 @@ def structure_summary(value):
     return result
 
 
+def yara_test(value):
+    if not isinstance(value, dict) or type(value.get("compiled")) is not bool:
+        raise invalid()
+    if not value["compiled"]:
+        object_fields(value, {"compiled", "error", "line"})
+        if value["error"] not in policy.YARA_ERRORS:
+            raise invalid()
+        return {"compiled": False, "error": value["error"], "line": optional_number(value["line"], 99999)}
+    # Which rules and strings matched, and where, is in the excerpt: a rule's conditions can read sample bytes.
+    object_fields(value, {"compiled", "rules", "artifacts_scanned", "scan_errors", "scan_truncated", "target_matched",
+                          "other_artifacts_matched"})
+    return {"compiled": True, "rules": number(value["rules"], 100000),
+            "artifacts_scanned": number(value["artifacts_scanned"], 256),
+            "scan_errors": number(value["scan_errors"], 256), "scan_truncated": boolean(value["scan_truncated"]),
+            "target_matched": boolean(value["target_matched"]),
+            "other_artifacts_matched": number(value["other_artifacts_matched"], 256)}
+
+
 def project(reply, name, arguments, include, rules=None):
     required = {"tool", "artifact", "artifact_bytes", "summary"}
     if name in policy.METADATA_ONLY and include:
@@ -433,6 +451,8 @@ def project(reply, name, arguments, include, rules=None):
         summary = transform(summary, arguments, name == "bytes_view")
     elif name == "artifact_structure":
         summary = structure_summary(summary)
+    elif name == "test_yara_rule":
+        summary = yara_test(summary)
     elif name in STATIC_ROW:
         summary = static_page(name, summary, arguments)
     elif name in policy.PAGED:

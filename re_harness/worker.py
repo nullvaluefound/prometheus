@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import struct
@@ -127,6 +128,69 @@ def static(name, data, digest, options):
             "scan_truncated": truncated, **extra}, None
 
 
+MAX_RULE_ARTIFACTS = 64
+MAX_RULE_ROWS = 64
+RULE_BUDGET = 120  # seconds for one whole test, inside the worker's 155
+
+
+def yara_error(error):
+    """A compiler diagnostic as a Forge label and a line number. The message itself is not returned."""
+    message = str(error).lower()
+    line = re.search(r"line (\d+)", message)
+    kinds = (("yara_module_not_allowed", "module_not_allowed"), ("unknown module", "module_not_allowed"),
+             ("include", "include_forbidden"), ("too_large", "too_large"),
+             ("undefined identifier", "undefined_identifier"), ("undefined string", "undefined_identifier"),
+             ("duplicated", "duplicate_identifier"), ("hex string", "invalid_hex_string"),
+             ("regular expression", "invalid_regex"), ("unreferenced string", "unreferenced_string"),
+             ("syntax error", "syntax_error"))
+    kind = next((label for needle, label in kinds if needle in message), "other")
+    return {"compiled": False, "error": kind, "line": int(line[1]) if line and int(line[1]) < 100000 else None}
+
+
+def yara_test(target, rule):
+    """Compile a model-written rule with the operator rules' guards and scan the case's artifacts, the named one
+    first, within one time budget. Returns (summary, matches): the summary says only whether the named artifact
+    matched and how many others did; the matches (rule names, string ids, offsets) are released under a grant."""
+    import time
+    import yara
+
+    try:
+        rules = providers.yara_compile(rule.encode("ascii"))
+    except (yara.Error, ValueError, UnicodeError) as error:
+        return yara_error(error), {"matches": [], "matches_truncated": False}
+    deadline = time.monotonic() + RULE_BUDGET
+    data = case.read_case(ROOT)
+    digests = sorted(data["artifacts"], key=lambda digest: digest != target)[:MAX_RULE_ARTIFACTS]
+    rows, errors, scanned, truncated = [], 0, 0, False
+    for digest in digests:
+        remaining = deadline - time.monotonic()
+        if remaining < 2:
+            truncated = True
+            break
+        scanned += 1
+        try:
+            path = case.artifact_path(ROOT, digest)
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > policy.MAX_ARTIFACT:
+                raise ValueError("artifact_type_or_size")
+            matches = providers.yara_match(rules, timeout=max(1, int(min(remaining, providers.YARA_TIMEOUT))),
+                                           filepath=str(path))
+        except (yara.Error, OSError, ValueError):
+            errors += 1
+            continue
+        for item in matches:
+            if not policy.match(item.rule, policy.YARA_IDENTIFIER):
+                continue
+            strings = [{"identifier": found.identifier, "instances": len(found.instances),
+                        "offsets": [hit.offset for hit in found.instances[:8]]}
+                       for found in item.strings[:16] if policy.match(found.identifier, policy.YARA_STRING)]
+            rows.append({"artifact": digest, "rule": item.rule, "strings": strings})
+    summary = {"compiled": True, "rules": len(list(rules)), "artifacts_scanned": scanned, "scan_errors": errors,
+               "scan_truncated": truncated, "target_matched": any(row["artifact"] == target for row in rows),
+               "other_artifacts_matched": len({row["artifact"] for row in rows} - {target})}
+    return summary, {"matches": rows[:MAX_RULE_ROWS], "matches_truncated": len(rows) > MAX_RULE_ROWS}
+
+
 def case_rules(digest):
     if not policy.match(digest, policy.DIGEST):
         raise ValueError("invalid_worker_request")
@@ -153,6 +217,8 @@ def analyze(request, full=False):
         summary, raw = providers.artifact_imports(path, options), None
     elif name in STATIC_TOOLS:
         summary, raw = static(name, path.read_bytes(), digest, options)
+    elif name == "test_yara_rule":
+        summary, raw = yara_test(digest, options["rule"])
     elif name.startswith("artifact_"):
         summary, raw = triage(name, path, digest, hashes, options)
     elif name == "yara_scan":

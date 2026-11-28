@@ -36,7 +36,8 @@ TRANSITIONS = {
 DEFAULT_BUDGETS = {"calls": 160, "tokens": 600000, "minutes": 60}
 LIMITS = {"calls": (8, 2000), "tokens": (10000, 20000000), "minutes": (5, 1440)}
 LEAD_ROLES = ("native", "evidence")
-PLANNER_TOOLS = frozenset({"case_overview", "lead_detail", "add_lead", "update_plan"})
+PLANNER_TOOLS = frozenset({"case_overview", "lead_detail", "add_lead", "update_plan", "coverage",
+                           "search_evidence"})
 MAX_RUNS = 20
 MAX_LEADS_PER_ROUND = 4
 HEARTBEAT = 60

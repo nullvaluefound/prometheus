@@ -11,6 +11,8 @@ never text.
 
 import contextlib
 import hashlib
+import ipaddress
+import re
 import json
 import os
 import secrets
@@ -32,6 +34,11 @@ MAX_QUESTIONS = 64
 MAX_LEADS = 500
 MAX_OBSERVATIONS = 5000
 MAX_CANDIDATES = 500
+MAX_IOCS = 1000
+MAX_SCANNED_EVIDENCE = 1000  # evidence entries one search or coverage call reads, newest first
+IOC_TYPES = ("domain", "ip", "url", "email", "md5", "sha1", "sha256", "mutex", "registry_key", "file_path",
+             "user_agent", "named_pipe", "service_name", "crypto_key", "other")
+IOC_FORMATS = {"md5": r"[0-9a-fA-F]{32}", "sha1": r"[0-9a-fA-F]{40}", "sha256": r"[0-9a-fA-F]{64}"}
 MAX_STORE = 8 * 1024 * 1024
 WITHHELD = "[withheld: written under excerpt grants that are not active for this audience]"
 LOCK = threading.Lock()
@@ -49,8 +56,18 @@ TOOLS = {
     "propose_finding": "Propose a finding for the operator to review. Cite admitted artifacts, and the observations "
                        "(O ids) or evidence ids it rests on. A deterministic check runs on it; only the operator "
                        "records findings.",
+    "search_evidence": "Find tool results this case already holds, by artifact, tool or address, so you can cite an "
+                       "evidence id instead of running a tool again. With include_reply, results that carry no "
+                       "excerpt come back in full (at most 5).",
+    "coverage": "Show what this case has examined: per artifact, which sample tools ran and how often, which "
+                "addresses were decompiled or cross-referenced, which tools have not run, and how many leads, "
+                "facts, indicators and proposals concern it.",
+    "record_ioc": "Record one indicator a cited tool result shows: domain, ip, url, email, md5, sha1, sha256, mutex, "
+                  "registry_key, file_path, user_agent, named_pipe, service_name, crypto_key or other. The value must "
+                  "appear in the cited evidence for this artifact. Write it as the evidence shows it; the Forge "
+                  "defangs it for display.",
 }
-READS = frozenset({"case_overview", "lead_detail"})
+READS = frozenset({"case_overview", "lead_detail", "search_evidence", "coverage"})
 WRITES = frozenset(TOOLS) - READS
 
 
@@ -89,6 +106,17 @@ SCHEMAS = {
                                "limitations": text(1000, 0), "counterevidence": text(1000, 0),
                                "question": pattern(QUESTION_ID), "lead": pattern(LEAD_ID)},
                               ["claim", "kind", "confidence", "artifacts"]),
+    "search_evidence": schema({"artifact": DIGEST, "tool": {"type": "string", "enum": sorted(policy.TOOLS)},
+                               "address": pattern(policy.ADDRESS),
+                               "include_reply": {"type": "boolean", "default": False},
+                               "offset": {"type": "integer", "minimum": 0, "maximum": MAX_SCANNED_EVIDENCE,
+                                          "default": 0},
+                               "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}, []),
+    "coverage": schema({"artifact": DIGEST}, []),
+    "record_ioc": schema({"artifact": DIGEST, "type": {"type": "string", "enum": list(IOC_TYPES)}, "value": text(512),
+                          "evidence": array(DIGEST, 8, 1), "address": pattern(policy.ADDRESS),
+                          "offset": {"type": "integer", "minimum": 0, "maximum": policy.MAX_ARTIFACT},
+                          "note": text(300, 0), "lead": pattern(LEAD_ID)}, ["artifact", "type", "value", "evidence"]),
 }
 
 
@@ -109,6 +137,10 @@ def clean(value):
 
 def check_value(field, spec_, value):
     kind = spec_["type"]
+    if kind == "boolean":
+        if type(value) is not bool:
+            raise InvestigationError("invalid_" + field)
+        return value
     if kind == "integer":
         if type(value) is not int or not spec_["minimum"] <= value <= spec_["maximum"]:
             raise InvestigationError("invalid_" + field)
@@ -151,7 +183,7 @@ def validate(name, arguments):
     return values
 
 
-TEXT_FIELDS = ("title", "text", "claim", "limitations", "counterevidence")
+TEXT_FIELDS = ("title", "text", "claim", "limitations", "counterevidence", "value", "note")
 # A recorded finding keeps at most cli.MAX_EVIDENCE evidence locators, so a proposal may rest on no more: otherwise
 # the evidence that proves it could be cut when the operator records it.
 MAX_FINDING_EVIDENCE = 16
@@ -160,7 +192,7 @@ MAX_FINDING_EVIDENCE = 16
 def audit_fields(values):
     """What the audit may keep about a case-state call: ids, digests, addresses and a hash of any text."""
     kept = {key: values[key] for key in ("artifact", "address", "offset", "lead", "question", "kind", "confidence",
-                                         "limit")
+                                         "limit", "type", "tool")
             if key in values}
     for key in ("artifacts", "evidence", "observations"):
         if key in values:
@@ -181,8 +213,8 @@ def store_path(state, case_id):
 
 def empty():
     return {"version": 1, "questions": [], "leads": [], "observations": [], "plan": None, "candidates": [],
-            "run": None, "runs": [], "links": [], "inherited": [],
-            "counters": {"Q": 0, "L": 0, "O": 0, "C": 0, "R": 0}}
+            "run": None, "runs": [], "links": [], "inherited": [], "iocs": [],
+            "counters": {"Q": 0, "L": 0, "O": 0, "C": 0, "R": 0, "I": 0}}
 
 
 def load(state, case_id):
@@ -320,9 +352,10 @@ class Context:
     def cited(self, evidence_ids):
         """Check cited evidence and return the grants it was released under (review.source_of gives provenance).
 
-        Evidence that carries an excerpt counts only while every grant it was released under is active for this
-        session's audience. Otherwise a model without the grant could test guesses about the excerpt against the
-        reference check.
+        Evidence that carries grants counts only while every one of them is active for this session's audience:
+        an excerpt's grants, or those a session held when it wrote free text into a call. Otherwise a model without
+        the grant could test guesses against the reference or indicator check, and what it records would lose the
+        grants. Returns those grants, so the record is stamped with them.
         """
         grants = set()
         for evidence_id in evidence_ids:
@@ -330,11 +363,12 @@ class Context:
                 entry = evidence.load(self.case_folder, evidence_id)
             except evidence.EvidenceError as error:
                 raise InvestigationError("unknown_evidence") from error
-            if entry.get("excerpt"):
-                released = entry.get("grants") if isinstance(entry.get("grants"), list) else []
-                if not released or not all(isinstance(grant, str) and grant in self.active for grant in released):
-                    raise InvestigationError("evidence_not_granted")
-                grants.update(released)
+            released = entry.get("grants") if isinstance(entry.get("grants"), list) else []
+            if entry.get("excerpt") and not released:
+                raise InvestigationError("evidence_not_granted")
+            if not all(isinstance(grant, str) and grant in self.active for grant in released):
+                raise InvestigationError("evidence_not_granted")
+            grants.update(released)
         return grants
 
     def require_admitted(self, digests):
@@ -360,6 +394,13 @@ def apply(name, values, context):
         return overview(load(state, case_id), values["offset"], values["limit"], context.active, taint), {}, taint
     if name == "lead_detail":
         return lead_detail(load(state, case_id), values["lead"], context.active, taint), {}, taint
+    if name == "search_evidence":
+        return search_evidence(context, values, taint), {}, taint
+    if name == "coverage":
+        return coverage(context, values.get("artifact"), load(state, case_id)), {}, taint
+    if name == "record_ioc":
+        reply = record_ioc(context, values)
+        return reply, {"ioc": reply["ioc"]}, taint
     if name == "add_lead":
         context.require_admitted([values["artifact"]])
 
@@ -474,7 +515,9 @@ def overview(data, offset, limit, active, taint):
             "plan": None if not plan else (shown(plan, "items", active, taint) if readable(plan, active)
                                            else [WITHHELD]),
             "leads": leads, "page": {"offset": offset, "limit": limit, "total": len(data["leads"])},
-            "observations": len(data["observations"]), "candidates": candidates}
+            "observations": len(data["observations"]), "candidates": candidates,
+            "iocs": [{"id": row["id"], "type": row["type"], "artifact": row["artifact"],
+                      "value": shown(row, "value", active, taint)} for row in (data.get("iocs") or [])[-50:]]}
 
 
 def lead_detail(data, lead_id, active, taint):
@@ -691,7 +734,7 @@ def set_links(state, case_id, links, snapshots, operator):
 def operator_view(data):
     """Everything, for the signed-in operator. Model-written text is marked as such."""
     return {key: data[key] for key in ("questions", "leads", "observations", "plan", "candidates", "run", "runs",
-                                       "links", "inherited")}
+                                       "links", "inherited", "iocs")}
 
 
 def gate(data, manifest):
@@ -706,3 +749,189 @@ def gate(data, manifest):
         return [], ("Add at least one open question that names an admitted artifact SHA-256 and a checkable "
                     "outcome before starting an investigation.")
     return usable, None
+
+
+# ---- Case memory: evidence search, coverage and indicators -----------------------------------------------------
+
+EXAMINED = {"ghidra_decompile", "ghidra_xrefs", "rea_decompile"}
+
+
+def entries(case_folder):
+    """Evidence entries, newest first, at most MAX_SCANNED_EVIDENCE. Each is hash-checked as it is read."""
+    root = evidence.folder(case_folder)
+    if not root.is_dir():
+        return
+    paths = sorted(root.glob("*.json"), key=lambda path: path.stat().st_mtime, reverse=True)
+    for path in paths[:MAX_SCANNED_EVIDENCE]:
+        try:
+            yield evidence.load(case_folder, path.stem)
+        except evidence.EvidenceError:
+            continue
+
+
+def usable(entry, active):
+    """An entry that released no excerpt, or whose every grant is active for this reader."""
+    grants = entry.get("grants") if isinstance(entry.get("grants"), list) else []
+    return not entry.get("excerpt") or bool(grants) and all(grant in active for grant in grants)
+
+
+def mentions(entry, address):
+    text = evidence.canonical(entry.get("reply")).decode("ascii")
+    return re.search(re.escape(address) + r"(?![0-9a-f])", text) is not None
+
+
+def search_evidence(context, values, taint):
+    rows = []
+    for entry in entries(context.case_folder):
+        arguments = entry.get("arguments") if isinstance(entry.get("arguments"), dict) else {}
+        if values.get("artifact") and arguments.get("artifact") != values["artifact"]:
+            continue
+        if values.get("tool") and entry.get("tool") != values["tool"]:
+            continue
+        ok = usable(entry, context.active)
+        if values.get("address") and arguments.get("address") != values["address"] and not (
+                ok and mentions(entry, values["address"])):
+            continue  # a withheld excerpt is never searched: the match itself would reveal its content
+        grants = entry.get("grants") if isinstance(entry.get("grants"), list) else []
+        cleared = all(grant in context.active for grant in grants)
+        # Free text a model wrote into the call may quote what it read under a grant: shown only to a reader who
+        # holds every grant the entry carries.
+        selector = {key: (value if cleared or key not in policy.FREE_FORM else WITHHELD)
+                    for key, value in arguments.items() if key != "artifact"}
+        row = {"id": entry["id"], "tool": entry.get("tool"), "artifact": arguments.get("artifact"),
+               "selector": selector,
+               "excerpt": bool(entry.get("excerpt")), "usable": ok, "utc": entry.get("utc")}
+        rows.append((row, entry))
+    limit = min(values["limit"], 5) if values["include_reply"] else values["limit"]
+    page = rows[values["offset"]:values["offset"] + limit]
+    result = []
+    for row, entry in page:
+        grants = entry.get("grants") if isinstance(entry.get("grants"), list) else []
+        cleared = all(grant in context.active for grant in grants)
+        if values["include_reply"] and not entry.get("excerpt"):
+            if cleared:
+                # The reply can echo free text the call carried (rule names, hash values): it taints the reader.
+                row["reply"] = entry.get("reply")
+                taint.update(grants)
+            else:
+                row["reply_withheld"] = True
+        elif cleared and policy.FREE_FORM & set(entry.get("arguments") or {}):
+            taint.update(grants)
+        result.append(row)
+    return {"rows": result, "total": len(rows), "has_more": values["offset"] + len(page) < len(rows),
+            "note": "Cite these ids. An entry with an excerpt is shown again only by calling its tool under a grant."}
+
+
+def coverage(context, artifact, data):
+    try:
+        manifest = sorted(context.admitted())
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, InvestigationError):
+        manifest = [artifact] if artifact else []
+    targets = [artifact] if artifact else manifest[:32]
+    seen = {digest: {"tools": {}, "addresses": set()} for digest in targets}
+    for entry in entries(context.case_folder):
+        arguments = entry.get("arguments") if isinstance(entry.get("arguments"), dict) else {}
+        target = seen.get(arguments.get("artifact"))
+        if target is None:
+            continue
+        tool = entry.get("tool")
+        target["tools"][tool] = target["tools"].get(tool, 0) + 1
+        if tool in EXAMINED and isinstance(arguments.get("address"), str):
+            target["addresses"].add(arguments["address"])
+    rows = []
+    for digest in targets:
+        target = seen[digest]
+        about = lambda key: sum(1 for row in data.get(key) or [] if row.get("artifact") == digest or
+                                digest in (row.get("artifacts") or []))
+        rows.append({"artifact": digest, "admitted": digest in manifest, "tools_run": dict(sorted(target["tools"].items())),
+                     "not_run": sorted(set(policy.TOOLS) - set(target["tools"])),
+                     "addresses_examined": sorted(target["addresses"], key=lambda value: int(value, 16))[:64],
+                     "addresses_examined_total": len(target["addresses"]),
+                     "leads": about("leads"), "observations": about("observations"), "iocs": about("iocs"),
+                     "proposals": about("candidates")})
+    return {"artifacts": rows, "artifacts_in_case": len(manifest),
+            "note": "not_run lists every sample tool. Your role may not hold all of them."}
+
+
+def refang(value):
+    return (value.replace("hxxp", "http").replace("hXXp", "http").replace("[.]", ".").replace("(.)", ".")
+            .replace("[:]", ":").replace("[@]", "@").replace("[at]", "@"))
+
+
+def strings_of(value, found, depth=0):
+    """Every string in a reply, with JSON excerpts parsed and hexdump bytes decoded, for a verbatim check."""
+    if depth > 12 or len(found) > 100000:
+        return
+    if isinstance(value, str):
+        found.append(value)
+        if value[:1] in "[{":
+            try:
+                strings_of(json.loads(value), found, depth + 1)
+            except ValueError:
+                pass
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if key == "hex" and isinstance(item, str) and re.fullmatch(r"(?:[0-9a-f]{2})*", item):
+                raw = bytes.fromhex(item)
+                found.extend([raw.decode("latin-1"), raw.decode("utf-16-le", "ignore")])
+            strings_of(item, found, depth + 1)
+    elif isinstance(value, list):
+        hexes = [item.get("hex") for item in value if isinstance(item, dict) and isinstance(item.get("hex"), str)]
+        if hexes and all(re.fullmatch(r"(?:[0-9a-f]{2})*", item) for item in hexes):
+            raw = bytes.fromhex("".join(hexes))  # a hexdump: rows join into one byte run
+            found.extend([raw.decode("latin-1"), raw.decode("utf-16-le", "ignore")])
+        for item in value:
+            strings_of(item, found, depth + 1)
+
+
+def check_ioc(kind, value):
+    plain = refang(value)
+    if kind in IOC_FORMATS and not policy.match(plain, IOC_FORMATS[kind]):
+        raise InvestigationError("invalid_value")
+    if kind == "ip":
+        try:
+            ipaddress.ip_address(plain)
+        except ValueError as error:
+            raise InvestigationError("invalid_value") from error
+    return plain
+
+
+def record_ioc(context, values):
+    """Record one indicator, held to the evidence like an observed fact: its value must appear in a cited result for
+    the same artifact, verbatim (case-insensitive, defanged or not)."""
+    context.require_admitted([values["artifact"]])
+    plain = check_ioc(values["type"], values["value"])
+    released = context.cited(values["evidence"])
+    needles = {values["value"].lower(), plain.lower()}
+    shown = False
+    for evidence_id in values["evidence"]:
+        entry = evidence.load(context.case_folder, evidence_id)
+        arguments = entry.get("arguments") if isinstance(entry.get("arguments"), dict) else {}
+        if arguments.get("artifact") != values["artifact"]:
+            continue
+        found = []
+        strings_of(entry.get("reply"), found)
+        haystack = "\n".join(found).lower()
+        if any(needle in haystack or refang(haystack).find(needle) >= 0 for needle in needles):
+            shown = True
+            break
+    if not shown:
+        raise InvestigationError("ioc_not_in_evidence")
+
+    def change(data):
+        if values.get("lead"):
+            find(data["leads"], values["lead"], "unknown_lead")
+        for row in data["iocs"]:
+            if (row["type"], row["artifact"], refang(row["value"]).lower()) == (values["type"], values["artifact"],
+                                                                                 plain.lower()):
+                return row["id"], False
+        if len(data["iocs"]) >= MAX_IOCS:
+            raise InvestigationError("too_many_iocs")
+        row = {"id": next_id(data, "I"), "type": values["type"], "value": values["value"],
+               "artifact": values["artifact"], "address": values.get("address"), "offset": values.get("offset"),
+               "evidence": values["evidence"], "note": values.get("note") or None, "lead": values.get("lead"),
+               **context.stamp(released)}
+        data["iocs"].append(row)
+        return row["id"], True
+    ioc, created = update(context.state, context.case_id, change)
+    return {"status": "recorded" if created else "exists", "ioc": ioc}

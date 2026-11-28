@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from "react";
-import { api, type Artifact, type Investigation, type Lead, type Observation, type Question, type Task } from "../../api";
+import { api, type Artifact, type Investigation, type Ioc, type Lead, type Observation, type Question, type Task } from "../../api";
 import { EvidenceLink } from "../../components/EvidenceLink";
 import { useToast } from "../../components/toast";
 import { Badge, ConfirmButton, Empty, ErrorNote, Loading, Note, Panel, Time } from "../../components/ui";
@@ -32,6 +32,7 @@ export function InvestigationTab({ ctx }: { ctx: CaseContext }) {
           <QuestionsPanel ctx={ctx} data={value} reload={data.reload} />
           <PlanPanel data={value} />
           <LeadsPanel ctx={ctx} data={value} reload={data.reload} />
+          <IocPanel ctx={ctx} data={value} />
           <LinksPanel ctx={ctx} data={value} reload={data.reload} />
         </>
       )}
@@ -371,5 +372,79 @@ function ObservationList({ caseId, rows }: { caseId: string; rows: Observation[]
         </li>
       ))}
     </ul>
+  );
+}
+
+/** Destinations shown in a form nobody can click or paste by accident. */
+export function defangIndicator(type: string, value: string): string {
+  if (!["domain", "ip", "url", "email"].includes(type)) return value;
+  return value.replace(/^http/i, "hxxp").replace(/\./g, "[.]").replace(/@/g, "[@]");
+}
+
+function IocPanel({ ctx, data }: { ctx: CaseContext; data: Investigation }) {
+  const rows = list<Ioc>(data.iocs).filter(isRecord);
+  const [type, setType] = useState("");
+  const types = [...new Set(rows.map((row) => txt(row.type)))].sort();
+  const shown = rows.filter((row) => !type || row.type === type).slice().reverse();
+  return (
+    <Panel
+      title={`Indicators (${rows.length})`}
+      actions={
+        types.length > 1 ? (
+          <select aria-label="Filter indicators by type" value={type} onChange={(event) => setType(event.target.value)}>
+            <option value="">All types</option>
+            {types.map((item) => (
+              <option key={item}>{item}</option>
+            ))}
+          </select>
+        ) : undefined
+      }
+    >
+      <p className="muted small">
+        Models record indicators with record_ioc. The Forge accepts one only when its value appears in the cited evidence for that artifact. Values are sample
+        text: destinations are shown defanged, and nothing here is a link.
+      </p>
+      {rows.length === 0 ? (
+        <Empty>No indicators recorded yet.</Empty>
+      ) : (
+        <div className="table-wrap">
+          <table className="data">
+            <thead>
+              <tr>
+                <th scope="col">Id</th>
+                <th scope="col">Type</th>
+                <th scope="col">Value</th>
+                <th scope="col">Artifact</th>
+                <th scope="col">Evidence</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((row) => (
+                <tr key={txt(row.id)}>
+                  <td>
+                    <code>{txt(row.id)}</code>
+                  </td>
+                  <td>{txt(row.type)}</td>
+                  <td>
+                    <code>{defangIndicator(txt(row.type), txt(row.value))}</code>
+                    {row.note && <div className="muted small">{txt(row.note)}</div>}
+                    <ModelMark row={row} />
+                  </td>
+                  <td>
+                    <code title={txt(row.artifact)}>{short(row.artifact, 12)}</code>
+                    {row.address && <code className="spaced"> {txt(row.address)}</code>}
+                  </td>
+                  <td>
+                    {list<string>(row.evidence).map((id) => (
+                      <EvidenceLink key={id} caseId={ctx.id} id={id} />
+                    ))}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Panel>
   );
 }
