@@ -13,6 +13,12 @@ const BOTTOM: { href: string; label: string; match: Route["name"][] }[] = [
   { href: "#/models", label: "Models", match: ["models"] },
   { href: "#/rules", label: "Rules", match: ["rules"] },
 ];
+// The text and tools that steer the models, read live from the Forge's checkout.
+const LIBRARY: { href: string; label: string; current: (route: Route) => boolean }[] = [
+  { href: "#/agents", label: "Agents", current: (route) => route.name === "library" && route.kind === "agents" },
+  { href: "#/skills", label: "Skills", current: (route) => route.name === "library" && route.kind === "skills" },
+  { href: "#/tools", label: "Tools", current: (route) => route.name === "tools" },
+];
 const DOT: Record<CaseStatus, string> = { Ready: "ok", Paused: "warn", Closed: "muted", Pending: "info" };
 const MAX_CASES = 40;
 
@@ -127,6 +133,12 @@ export function Sidebar({ route, me, open }: { route: Route; me: Me | undefined;
           </li>
           {BOTTOM.map((item) => (
             <Item key={item.href} href={item.href} label={item.label} current={item.match.includes(route.name)} />
+          ))}
+        </ul>
+        <p className="side-label">Library</p>
+        <ul>
+          {LIBRARY.map((item) => (
+            <Item key={item.href} href={item.href} label={item.label} current={item.current(route)} />
           ))}
         </ul>
       </nav>

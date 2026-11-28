@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import (accounts, assistant, cli, events, evidence, forge, grant_requests, investigate, investigation,
-               local_model, models, policy,
+               library, local_model, models, policy,
                lessons, outcome, projection, review, runtime, server, skills, tasks)
 
 JSON_LIMIT = 64 * 1024
@@ -444,6 +444,8 @@ class Api:
             ("DELETE", ("assistant",)): self.clear_assistant,
             ("PUT", ("assistant", "settings")): self.assistant_settings,
             ("POST", ("assistant", "actions", "{}")): self.assistant_action,
+            ("GET", ("library", "{}")): self.library_listing,
+            ("GET", ("library", "{}", "file")): self.library_file,
         }
 
     @staticmethod
@@ -454,6 +456,8 @@ class Api:
             return (1, 2)
         if parts[0] == "assistant" and len(parts) == 3 and parts[1] == "actions":
             return (2,)
+        if parts[0] == "library" and len(parts) in (2, 3):
+            return (1,)
         if parts[0] in ("cases", "models", "tasks"):
             if len(parts) >= 2:
                 if parts[0] == "cases" and len(parts) in (4, 5) and parts[2] in COLLECTIONS:
@@ -504,6 +508,11 @@ class Api:
             "skills": {role: [{"name": name, "description": text} for name, text in skills.visible(role)]
                        for role in local_model.ROLES},
             "skill_gaps": skills.gaps(self.state),
+            "skill_tool": {"name": skills.TOOL, "description": skills.TEXT},
+            "assistant": {"tools": [{"name": name, "description": text} for name, (text, _) in assistant.TOOLS.items()],
+                          "actions": [{"kind": kind, "label": label, "fields": list(required),
+                                       "optional": list(optional)}
+                                      for kind, (required, optional, label) in assistant.ACTIONS.items()]},
             "limits": {"max_tool_calls": policy.MAX_TOOL_CALLS, "max_excerpt_bytes": policy.MAX_EXCERPT,
                        "max_artifact_bytes": policy.MAX_ARTIFACT, "chat_max_turns": models.MAX_TURNS,
                        "chat_max_calls_per_turn": models.MAX_CALLS}}
@@ -1486,3 +1495,17 @@ class Api:
         if folder is not None and (folder / "scope.json").exists():
             forge_audit(self.app, row["case"], operator, decision=decision, action=row["action"],
                         reason="assistant action " + row["id"][:8])
+
+    # -- the library: role files and skills, read from the checkout on every request --
+
+    def library_listing(self, handler, operator, args, params):
+        try:
+            return HTTPStatus.OK, library.listing(args[0])
+        except KeyError as error:
+            raise ApiError(HTTPStatus.NOT_FOUND, "not_found", "No such library.") from error
+
+    def library_file(self, handler, operator, args, params):
+        try:
+            return HTTPStatus.OK, library.read(args[0], params.get("path"))
+        except KeyError as error:
+            raise ApiError(HTTPStatus.NOT_FOUND, "unknown_file", "No such file in this library.") from error

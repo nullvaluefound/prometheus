@@ -93,6 +93,7 @@ main:focus { outline: none; }
 .side-foot { margin-top: auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; padding: .7rem .6rem 0; border-top: 1px solid var(--line); font-size: .88rem; }
 .side-foot > a { color: var(--muted); overflow-wrap: anywhere; }
 .side-foot form { margin: 0; }
+.side-label { margin: .9rem .6rem .25rem; color: var(--muted); font-size: .72rem; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; }
 .scrim { display: none; }
 @media (min-width: 60.01rem) { .tabs.case-tabs { display: none; } }
 @media (max-width: 60rem) {
@@ -467,4 +468,48 @@ td code { overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* Library: a file tree beside a live file viewer */
+.library { display: grid; grid-template-columns: minmax(13rem, 17rem) minmax(0, 1fr); gap: 1.1rem; align-items: start; }
+.file-tree { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow-y: auto; padding: .7rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); scrollbar-width: thin; }
+.file-tree ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .15rem; }
+.tree-root { margin: 0 0 .5rem; font-size: .8rem; }
+.tree-folder { padding: .35rem .3rem .2rem; }
+.tree-folder-name { display: flex; align-items: center; gap: .4rem; color: var(--text); font-family: var(--mono); font-size: .8rem; font-weight: 600; }
+.tree-meta { margin: .15rem 0 .2rem 1.1rem; color: var(--muted); font-size: .74rem; line-height: 1.35; }
+.tree-file a { display: block; margin-left: 1.1rem; padding: .2rem .45rem; border-radius: .3rem; color: var(--muted); font-family: var(--mono); font-size: .78rem; text-decoration: none; overflow-wrap: anywhere; }
+.tree-file a:hover { color: var(--text); background: var(--surface-2); }
+.tree-file a[aria-current="page"] { color: var(--text); background: var(--surface-2); box-shadow: inset 2px 0 0 var(--forge); }
+.file-head { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; margin-bottom: .8rem; color: var(--muted); font-size: .82rem; }
+.file-head .file-path { color: var(--text); font-size: .85rem; }
+.file-head .page-actions { margin-left: auto; }
+.md-raw { margin: 0; padding: .9rem; border-radius: .45rem; background: var(--background); border: 1px solid var(--line); font: .8rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.markdown { overflow-wrap: anywhere; line-height: 1.6; }
+.markdown h2 { font-size: 1.4rem; margin: 1.2rem 0 .7rem; }
+.markdown h2:first-child, .markdown .md-front + h2 { margin-top: 0; }
+.markdown h3 { font: 600 1.08rem/1.3 var(--serif); margin: 1.2rem 0 .5rem; }
+.markdown h4, .markdown h5, .markdown h6 { margin: 1rem 0 .4rem; }
+.markdown p, .markdown ul, .markdown ol, .markdown blockquote, .markdown .table-wrap, .markdown .md-code { margin: 0 0 .85rem; }
+.markdown ul, .markdown ol { padding-left: 1.4rem; }
+.markdown li { margin: .2rem 0; }
+.markdown li > ul, .markdown li > ol { margin: .2rem 0 0; }
+.markdown code { color: var(--text); background: var(--surface-2); padding: .05rem .3rem; border-radius: .25rem; }
+.md-code { padding: .8rem .9rem; border-radius: .45rem; background: var(--background); border: 1px solid var(--line); overflow-x: auto; }
+.md-code code { background: none; padding: 0; white-space: pre; font-size: .8rem; }
+.markdown blockquote { padding: .2rem 0 .2rem .9rem; border-left: 3px solid var(--line-strong); color: var(--muted); }
+.markdown hr { border: 0; border-top: 1px solid var(--line); margin: 1.2rem 0; }
+.md-table { border-collapse: collapse; font-size: .88rem; min-width: 100%; }
+.md-table th, .md-table td { border: 1px solid var(--line); padding: .4rem .6rem; text-align: left; vertical-align: top; }
+.md-table th { background: var(--surface-2); }
+.md-front { margin: 0 0 1rem; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: .45rem; background: var(--background); display: grid; gap: .3rem; font-size: .85rem; }
+.md-front > div { display: grid; grid-template-columns: minmax(6rem, max-content) 1fr; gap: .7rem; }
+.md-front dt { color: var(--muted); font-family: var(--mono); font-size: .78rem; }
+.md-front dd { margin: 0; }
+.md-link-text { text-decoration: underline dotted; text-underline-offset: .2em; }
+.tool-roles code { margin-right: .3rem; }
+.tool-roles code, .data td:first-child > code, .data td:first-child > a > code { display: inline-block; white-space: nowrap; overflow-wrap: normal; }
+@media (max-width: 60rem) {
+  .library { grid-template-columns: minmax(0, 1fr); }
+  .file-tree { position: static; max-height: 22rem; }
 }

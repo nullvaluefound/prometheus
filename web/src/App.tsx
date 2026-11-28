@@ -8,6 +8,8 @@ import { CasesPage } from "./pages/Cases";
 import { Dashboard } from "./pages/Dashboard";
 import { ModelsPage } from "./pages/Models";
 import { AssistantPage } from "./pages/Assistant";
+import { LibraryPage } from "./pages/Library";
+import { ToolsPage } from "./pages/Tools";
 import { NotFound } from "./pages/NotFound";
 import { RulesPage } from "./pages/Rules";
 import { TasksPage } from "./pages/Tasks";
@@ -27,6 +29,10 @@ function page(route: Route) {
       return <ModelsPage />;
     case "assistant":
       return <AssistantPage />;
+    case "library":
+      return <LibraryPage key={route.kind} kind={route.kind} path={route.path} />;
+    case "tools":
+      return <ToolsPage />;
     case "rules":
       return <RulesPage />;
     default:
@@ -40,10 +46,11 @@ export function App() {
   const mainRef = useRef<HTMLElement>(null);
   const firstRender = useRef(true);
   // Tabs inside a case change the hash but not the page, so they keep focus and scroll position.
-  const pageKey = route.name === "case" ? `case:${route.id}` : route.name;
+  const pageKey = route.name === "case" ? `case:${route.id}` : route.name === "library" ? `library:${route.kind}` : route.name;
   // On narrow screens the menu is a drawer. Any navigation closes it, and so does Escape.
   const [menuOpen, setMenuOpen] = useState(false);
-  const routeKey = route.name === "case" ? `case:${route.id}:${route.tab}` : route.name;
+  const routeKey =
+    route.name === "case" ? `case:${route.id}:${route.tab}` : route.name === "library" ? `library:${route.kind}:${route.path}` : route.name;
 
   useEffect(() => setMenuOpen(false), [routeKey]);
   useEffect(() => {

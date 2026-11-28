@@ -418,6 +418,11 @@ export interface Policy {
   state_tools?: { name: string; description: string; writes: boolean }[];
   skills?: Record<string, { name: string; description: string }[]>;
   skill_gaps?: { name: string; count: number; roles: string[]; last_utc: string }[];
+  skill_tool?: { name: string; description: string };
+  assistant?: {
+    tools: { name: string; description: string }[];
+    actions: { kind: string; label: string; fields: string[]; optional: string[] }[];
+  };
   denied: string[];
   roles: Record<string, string[]>;
   limits: PolicyLimits;
@@ -459,6 +464,37 @@ export interface AssistantState {
   settings: AssistantSettings;
   messages: AssistantMessage[];
   busy: boolean;
+}
+
+export type LibraryKind = "agents" | "skills";
+
+/** A role file or skill, read from the Forge's checkout when the listing was requested. */
+export interface LibraryEntry {
+  path: string;
+  size: number;
+  modified_utc: string;
+  title?: string | null;
+  role?: string; // agents: the folder's role
+  use?: string | null;
+  tools?: string[];
+  skills?: string[];
+  skill?: string; // skills: the folder's skill name
+  description?: string | null;
+  roles?: string[];
+  pinned?: string[];
+}
+
+export interface LibraryListing {
+  kind: LibraryKind;
+  root: string;
+  files: LibraryEntry[];
+}
+
+export interface LibraryFile extends LibraryEntry {
+  kind: LibraryKind;
+  root: string;
+  sha256: string;
+  text: string;
 }
 
 export interface ChatState {
@@ -652,6 +688,9 @@ export const api = {
   chat: (id: string, opts?: Opts) => get<ChatState>(`cases/${seg(id)}/chat`, opts),
   sendChat: (id: string, message: string) => post<TaskEnvelope>(`cases/${seg(id)}/chat`, { message }),
   clearChat: (id: string) => del<{ cleared: boolean }>(`cases/${seg(id)}/chat`),
+  library: (kind: LibraryKind, opts?: Opts) => get<LibraryListing>(`library/${kind}`, opts),
+  libraryFile: (kind: LibraryKind, path: string, opts?: Opts) =>
+    get<LibraryFile>(`library/${kind}/file?${new URLSearchParams({ path })}`, opts),
   assistant: (opts?: Opts) => get<AssistantState>("assistant", opts),
   sendAssistant: (message: string) => post<TaskEnvelope>("assistant", { message }),
   clearAssistant: () => del<{ cleared: boolean }>("assistant"),
