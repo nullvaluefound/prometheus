@@ -4,6 +4,7 @@ import type { Route } from "../router";
 
 const NAV: { href: string; label: string; match: Route["name"][] }[] = [
   { href: "#/", label: "Dashboard", match: ["dashboard"] },
+  { href: "#/assistant", label: "Assistant", match: ["assistant"] },
   { href: "#/cases", label: "Cases", match: ["cases", "case"] },
   { href: "#/tasks", label: "Tasks", match: ["tasks"] },
   { href: "#/models", label: "Models", match: ["models"] },

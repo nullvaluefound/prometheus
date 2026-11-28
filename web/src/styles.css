@@ -359,6 +359,14 @@ td code { overflow-wrap: anywhere; }
 .observations > li { padding: .2rem 0; overflow-wrap: anywhere; }
 .evidence-link { margin-left: .3rem; }
 .check-problems { margin: 0; color: var(--err); }
+.msg-action { align-self: stretch; max-width: none; display: grid; gap: .45rem; border: 1px solid var(--forge); box-shadow: inset 3px 0 0 var(--forge); }
+.msg-action .form-actions, .msg-action .form-grid { margin: 0; }
+.chat-examples { display: flex; flex-direction: column; align-items: flex-start; gap: .35rem; margin-top: .5rem; }
+.action-fields { margin: 0; display: grid; gap: .25rem; }
+.action-fields > div { display: grid; grid-template-columns: minmax(7rem, max-content) 1fr; gap: .6rem; }
+.action-fields dt { color: var(--muted); font-size: .82rem; }
+.action-fields dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+@media (max-width: 640px) { .action-fields > div { grid-template-columns: 1fr; gap: 0; } }
 .stats-compact .stat-value { font-size: 1.5rem; }
 .composer-inline { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
 .composer-inline .field { flex: 1 1 18rem; }

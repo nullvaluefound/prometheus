@@ -16,7 +16,8 @@ export type TaskKind =
   | "report"
   | "split"
   | "review"
-  | "record_finding";
+  | "record_finding"
+  | "assistant";
 
 export const ROLES: readonly Role[] = ["intake", "native", "evidence", "review"];
 export const AUDIENCES: readonly Audience[] = ["local", "mcp"];
@@ -422,6 +423,42 @@ export interface Policy {
   limits: PolicyLimits;
 }
 
+export type ActionState = "proposed" | "running" | "confirmed" | "dismissed" | "failed";
+
+/** A change the Forge assistant proposed. Only the operator's confirm runs it, through the API route it names. */
+export interface AssistantAction {
+  id: string;
+  role: "action";
+  action: string;
+  label?: string;
+  case: string | null;
+  params: Record<string, unknown>;
+  why: string; // model text: untrusted
+  state: ActionState;
+  model?: string;
+  audience?: Audience;
+  grants?: string[];
+  result?: Record<string, unknown> | null;
+  error?: string | null;
+  task?: string | null;
+  decided_by?: string | null;
+  decided_utc?: string | null;
+  utc: string;
+}
+
+export type AssistantMessage = (ChatMessage & { case?: string; action?: string; error?: string }) | AssistantAction;
+
+export interface AssistantSettings {
+  model: string | null;
+  allow_cloud: boolean;
+}
+
+export interface AssistantState {
+  settings: AssistantSettings;
+  messages: AssistantMessage[];
+  busy: boolean;
+}
+
 export interface ChatState {
   messages: ChatMessage[];
   busy: boolean;
@@ -613,6 +650,12 @@ export const api = {
   chat: (id: string, opts?: Opts) => get<ChatState>(`cases/${seg(id)}/chat`, opts),
   sendChat: (id: string, message: string) => post<TaskEnvelope>(`cases/${seg(id)}/chat`, { message }),
   clearChat: (id: string) => del<{ cleared: boolean }>(`cases/${seg(id)}/chat`),
+  assistant: (opts?: Opts) => get<AssistantState>("assistant", opts),
+  sendAssistant: (message: string) => post<TaskEnvelope>("assistant", { message }),
+  clearAssistant: () => del<{ cleared: boolean }>("assistant"),
+  assistantSettings: (settings: AssistantSettings) => put<AssistantSettings>("assistant/settings", settings),
+  decideAction: (id: string, decision: "confirm" | "dismiss", task?: string) =>
+    post<AssistantAction>(`assistant/actions/${seg(id)}`, task ? { decision, task } : { decision }),
 
   tasks: (caseId: string | null, opts?: Opts) =>
     get<{ tasks: Task[] }>(caseId ? `tasks?${new URLSearchParams({ case: caseId })}` : "tasks", opts),

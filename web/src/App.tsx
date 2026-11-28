@@ -7,6 +7,7 @@ import { CaseView } from "./pages/CaseView";
 import { CasesPage } from "./pages/Cases";
 import { Dashboard } from "./pages/Dashboard";
 import { ModelsPage } from "./pages/Models";
+import { AssistantPage } from "./pages/Assistant";
 import { NotFound } from "./pages/NotFound";
 import { RulesPage } from "./pages/Rules";
 import { TasksPage } from "./pages/Tasks";
@@ -24,6 +25,8 @@ function page(route: Route) {
       return <TasksPage key={route.caseFilter ?? ""} initialFilter={route.caseFilter} />;
     case "models":
       return <ModelsPage />;
+    case "assistant":
+      return <AssistantPage />;
     case "rules":
       return <RulesPage />;
     default:

@@ -235,6 +235,15 @@ interface EvidenceEntry {        // the exact reply the broker released, under i
 - `POST api/cases/{id}/chat` with `{ message }` (1–6000 chars) returns `202 {task}` (kind `chat`). The model runs through the broker with the case's role and tool allowlist. Tool calls and intercepted calls appear as `role: "tool"` messages. Earlier assistant text is replayed to the model only while every grant in its `grants` is active for the model's audience; otherwise the model sees a withheld placeholder (docs/SAFETY.md). A call refused for want of an excerpt grant files a `GrantRequest` and its tool row carries `request`. A turn that reaches the turn cap ends with a tool-free `wrapup` answer. Requires `settings.model`. It returns 409 if the model is cloud and `allow_cloud` is false.
 - `DELETE api/cases/{id}/chat` clears the conversation and returns `{ cleared: true }`.
 
+### Assistant
+The Forge assistant is one conversation per signed-in operator (docs/ASSISTANT.md).
+- `GET api/assistant` returns `{ settings: { model, allow_cloud }, messages: AssistantMessage[], busy: boolean }`. Messages are the operator's own: `user`, `assistant` (stamped with `audience` and `grants` like case chat), `tool` rows with `tool`, `decision` (`completed`, `refused` or `intercepted`), optional `case` and `reason`, and `action` cards.
+- An `action` card is `{ id, role: "action", action, label, case, params, why, state: "proposed" | "running" | "confirmed" | "dismissed" | "failed", model, audience, grants, result, error, task, decided_by, decided_utc, utc }`. `why` and any text in `params` were written by the model.
+- `PUT api/assistant/settings` with `{ model, allow_cloud }` picks the assistant's model from the registry. A cloud model needs `allow_cloud: true` (409 `cloud_not_allowed`).
+- `POST api/assistant` with `{ message }` (1–6000 chars) returns `202 {task}` (kind `assistant`). It returns 409 `no_model` without a model and 409 `assistant_busy` while the operator's last turn runs.
+- `DELETE api/assistant` clears the operator's conversation and its open cards and returns `{ cleared: true }`.
+- `POST api/assistant/actions/{id}` with `{ decision: "confirm" | "dismiss", task? }` decides one of the operator's own cards and returns the card. Confirm runs the card through its API route as the operator; a refusal from that route leaves the card `failed` with the route's message. An `admit_artifact` card needs `task`: the `ingest` task of the upload the operator made from the card, in the card's case. It returns 404 `unknown_action` for another operator's card and 409 `action_already_decided` once decided.
+
 ### Tasks
 - `GET api/tasks?case=<id>` returns `{ tasks: Task[] }`, newest first, at most 100.
 - `GET api/tasks/{id}` returns `Task`.
@@ -251,5 +260,5 @@ interface EvidenceEntry {        // the exact reply the broker released, under i
 - `GET api/models` returns `{ models: ModelConfig[] }`.
 - `POST api/models` with `{ id, name, provider, base_url, model, api_key? }` returns `ModelConfig`.
 - `PUT api/models/{id}` takes the same body. Omitting `api_key` keeps the stored key; `""` clears it. It returns `ModelConfig`.
-- `DELETE api/models/{id}` returns `{ deleted: id }`. It returns 409 while a case still selects the model.
+- `DELETE api/models/{id}` returns `{ deleted: id }`. It returns 409 while a case or the Forge assistant still selects the model.
 - `POST api/models/{id}/test` returns `202 {task}` (kind `model_test`). The result is `{ ok: boolean, detail: string }`.

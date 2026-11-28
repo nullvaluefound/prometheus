@@ -33,6 +33,7 @@ Use the SHA-256 from intake for subsequent analysis. `blank` starts a new worker
 | [Interception and containment](docs/SAFETY.md) | Check exactly what the gateway and Docker enforce and how to pause a case |
 | [Tool inventory](docs/TOOLS.md) | Identify required dependencies, exposed capabilities and optional analyst tools |
 | [Forge deployment](docs/DEPLOY.md) | Configure a Linux VM, operator accounts, the Forge app and a VPN-backed reverse proxy |
+| [Forge assistant](docs/ASSISTANT.md) | Run cases, investigations, findings, reports and tasks from one conversation whose changes you confirm |
 | [Forge API](docs/FORGE_API.md) | The JSON API behind the Forge app: cases, uploads, tools, grants, chat, models and tasks |
 | [Case instructions](AGENTS.md) | Choose the appropriate analyst or operator role |
 

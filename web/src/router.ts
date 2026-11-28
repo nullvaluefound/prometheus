@@ -19,6 +19,7 @@ export type Route =
   | { name: "case"; id: string; tab: CaseTab }
   | { name: "tasks"; caseFilter: string | null }
   | { name: "models" }
+  | { name: "assistant" }
   | { name: "rules" }
   | { name: "notfound" };
 
@@ -44,6 +45,7 @@ export function parseHash(hash: string): Route {
     return { name: "tasks", caseFilter: filter && CASE_ID.test(filter) ? filter : null };
   }
   if (head === "models") return { name: "models" };
+  if (head === "assistant") return { name: "assistant" };
   if (head === "rules") return { name: "rules" };
   return { name: "notfound" };
 }
