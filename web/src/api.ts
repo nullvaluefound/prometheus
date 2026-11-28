@@ -178,7 +178,8 @@ export interface WaitingItem {
     | "task_failed"
     | "investigation_waiting"
     | "investigation_exhausted"
-    | "investigation_failed";
+    | "investigation_failed"
+    | "ask_open";
   need?: string | null;
   case: string | null;
   title?: string;
@@ -304,6 +305,19 @@ export interface Investigation {
   links?: { case: string; linked_by: string; refreshed_utc: string }[];
   inherited?: { case: string; finding: string; kind: string; confidence: string; claim: string; artifacts: string[] }[];
   iocs?: Ioc[];
+  asks?: Ask[];
+}
+
+/** A question a case model asked the operator with ask_operator. The text is the model's; the answer the operator's. */
+export interface Ask extends Authored {
+  id: string;
+  state: "open" | "answered" | "dismissed";
+  text: string;
+  artifact: string | null;
+  lead: string | null;
+  answer: string | null;
+  answered_by: string | null;
+  answered_utc: string | null;
 }
 
 /** An indicator a model recorded with record_ioc. Its value is sample text, checked against its cited evidence. */
@@ -704,6 +718,8 @@ export const api = {
   chat: (id: string, opts?: Opts) => get<ChatState>(`cases/${seg(id)}/chat`, opts),
   sendChat: (id: string, message: string) => post<TaskEnvelope>(`cases/${seg(id)}/chat`, { message }),
   clearChat: (id: string) => del<{ cleared: boolean }>(`cases/${seg(id)}/chat`),
+  answerAsk: (id: string, ask: string, body: { answer: string } | { dismiss: true }) =>
+    post<Ask>(`cases/${seg(id)}/asks/${seg(ask)}`, body),
   library: (kind: LibraryKind, opts?: Opts) => get<LibraryListing>(`library/${kind}`, opts),
   libraryFile: (kind: LibraryKind, path: string, opts?: Opts) =>
     get<LibraryFile>(`library/${kind}/file?${new URLSearchParams({ path })}`, opts),

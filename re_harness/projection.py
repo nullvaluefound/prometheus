@@ -1,6 +1,6 @@
 """Validate and reconstruct worker results before evidence crosses into MCP."""
 
-from . import api_names, documents, policy, statics
+from . import api_names, documents, packages, policy, statics
 
 
 def invalid():
@@ -507,6 +507,72 @@ def document_summary(value, arguments, view):
     return result
 
 
+def score(value):
+    if value is None:
+        return None
+    if type(value) is not float or not 0.0 <= value <= 1.0 or round(value, 3) != value:
+        raise invalid()
+    return value
+
+
+def optional_flag(value):
+    return None if value is None else boolean(value)
+
+
+def compare_summary(value, arguments):
+    object_fields(value, {"identical", "sizes", "byte_similarity", "string_similarity", "imphash_equal",
+                          "rich_header_equal", "sections_identical", "code_similarity", "other"})
+    sizes = listed(value["sizes"], 2)
+    if len(sizes) != 2 or value["other"] != arguments["other"]:
+        raise invalid()
+    return {"identical": boolean(value["identical"]), "sizes": [number(size) for size in sizes],
+            "byte_similarity": score(value["byte_similarity"]), "string_similarity": score(value["string_similarity"]),
+            "imphash_equal": optional_flag(value["imphash_equal"]),
+            "rich_header_equal": optional_flag(value["rich_header_equal"]),
+            "sections_identical": optional_number(value["sections_identical"], 0xFFFF),
+            "code_similarity": score(value["code_similarity"]), "other": value["other"]}
+
+
+def package_summary(value):
+    if not isinstance(value, dict) or value.get("kind") not in packages.PACKAGE_KINDS:
+        raise invalid()
+    flags = listed(value.get("flags"), len(packages.PACKAGE_FLAGS))
+    if not set(flags) <= set(packages.PACKAGE_FLAGS):
+        raise invalid()
+    kind = value["kind"]
+    result = {"kind": kind, "flags": flags}
+    if kind == "dotnet":
+        object_fields(value, {"kind", "flags", "dotnet"})
+        net = value["dotnet"]
+        if not isinstance(net, dict) or type(net.get("parsed")) is not bool:
+            raise invalid()
+        if not net["parsed"]:
+            object_fields(net, {"parsed"})
+            result["dotnet"] = {"parsed": False}
+        else:
+            object_fields(net, {"parsed", "metadata_version_length", "streams", "tables"})
+            result["dotnet"] = {"parsed": True,
+                                "metadata_version_length": number(net["metadata_version_length"], 255),
+                                "streams": counts(net["streams"], ("strings", "user_strings", "blob", "guid"), 2 ** 32),
+                                "tables": counts(net["tables"], tuple(packages.NET_TABLES), 2 ** 32)}
+    elif kind in ("apk", "jar", "zip") and "entries" in value:
+        object_fields(value, {"kind", "flags", "entries", "dex_files", "dex", "classes", "native_libraries",
+                              "signature_files", "android_manifest", "assets", "short_class_names"})
+        result.update({key: number(value[key], 2 ** 32) for key in ("entries", "dex_files", "classes",
+                                                                    "signature_files", "assets", "short_class_names")})
+        result["dex"] = counts(value["dex"], ("string_ids", "type_ids", "proto_ids", "field_ids", "method_ids",
+                                              "class_defs"), 2 ** 40)
+        result["native_libraries"] = counts(value["native_libraries"], packages.ABIS, 2 ** 32)
+        result["android_manifest"] = boolean(value["android_manifest"])
+    elif kind == "dex" and "dex" in value:
+        object_fields(value, {"kind", "flags", "dex"})
+        result["dex"] = counts(value["dex"], ("string_ids", "type_ids", "proto_ids", "field_ids", "method_ids",
+                                              "class_defs"), 2 ** 32)
+    else:
+        object_fields(value, {"kind", "flags"})
+    return result
+
+
 def project(reply, name, arguments, include, rules=None):
     required = {"tool", "artifact", "artifact_bytes", "summary"}
     if name in policy.METADATA_ONLY and include:
@@ -538,6 +604,10 @@ def project(reply, name, arguments, include, rules=None):
         summary = yara_test(summary)
     elif name in ("document_triage", "document_view"):
         summary = document_summary(summary, arguments, name == "document_view")
+    elif name == "artifact_compare":
+        summary = compare_summary(summary, arguments)
+    elif name == "package_triage":
+        summary = package_summary(summary)
     elif name in STATIC_ROW:
         summary = static_page(name, summary, arguments)
     elif name in policy.PAGED:

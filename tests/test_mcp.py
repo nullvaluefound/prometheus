@@ -56,7 +56,7 @@ class MessageTests(unittest.TestCase):
         reply, _ = server.message({"jsonrpc": "2.0", "id": "a", "method": "tools/list"}, None, True)
         tools = reply["result"]["tools"]
         self.assertEqual(len(tools), len(policy.TOOLS))
-        self.assertEqual(len(tools), 20)
+        self.assertEqual(len(tools), 22)
         self.assertEqual([tool["name"] for tool in tools], list(policy.TOOLS))
         for tool in tools:
             self.assertEqual(tool["inputSchema"], policy.tool_schema(tool["name"]))

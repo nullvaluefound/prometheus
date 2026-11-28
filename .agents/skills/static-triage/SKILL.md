@@ -37,6 +37,9 @@ Do these steps in order. Do not skip step 6.
    - Packed body, overlay or embedded file: `artifact_structure`, `carve_scan` (load `packing-and-entropy`).
    - Encoded blob or config: `bytes_transform`, then `bytes_view` (load `decode-and-config`).
    - Crypto or hashed imports: `crypto_constants`, `api_hash_resolve` (load `crypto-and-hashing`).
+   - .NET, APK or JAR: `package_triage` (load `package-triage`).
+   - Two samples that may be related: `artifact_compare` (load `variant-analysis`).
+   - Something only the operator knows (origin, related files, what a term means): `ask_operator`, then carry on.
    - Anti-debug, anti-VM, AMSI or ETW tampering: `api_hash_resolve` and `ghidra_decompile` (load `anti-analysis`).
 6. **Record before you answer.** After each useful tool result, call `record_observation` once: kind `observed`, that result's `evidence_id`, and everything it showed, including what you looked for and did not find. When the facts answer the question and you have `propose_finding`, call it citing their O ids in `observations`. Load `recording-evidence` for the exact fields.
 7. **Answer.** Write a short wrap-up: what you established (cite SHA-256 and addresses), which question it answers, and what is still open.
