@@ -21,6 +21,8 @@ NET_TABLES = {"type_ref": 0x01, "type_def": 0x02, "field": 0x04, "method_def": 0
 PACKAGE_KINDS = ("dotnet", "apk", "jar", "dex", "zip", "none")
 PACKAGE_FLAGS = ("pinvoke", "embedded_resources", "native_libraries", "multidex", "signed", "unsigned",
                  "android_manifest", "obfuscated_names_hint", "parse_failed")
+PARSE_ERRORS = (struct.error, ValueError, IndexError, OverflowError, MemoryError, zlib.error, EOFError,
+                zipfile.BadZipFile, RuntimeError, NotImplementedError, OSError)
 
 
 # ---- Comparison -----------------------------------------------------------------------------------------------
@@ -103,7 +105,16 @@ def dotnet(data):
         return None
     if data[root:root + 4] != b"BSJB":
         return {"parsed": False}
+    try:
+        return metadata(data, root, flags)
+    except PARSE_ERRORS:  # a truncated or hostile metadata root
+        return {"parsed": False}
+
+
+def metadata(data, root, flags):
     length = struct.unpack_from("<I", data, root + 12)[0]
+    if length > 255:  # ECMA-335 II.24.2.1: the version string is at most 255 bytes
+        return {"parsed": False}
     pos = root + 16 + ((length + 3) & ~3) + 2
     count = struct.unpack_from("<H", data, pos)[0]
     pos += 2
@@ -111,7 +122,7 @@ def dotnet(data):
     for _ in range(min(count, 16)):
         offset, size = struct.unpack_from("<II", data, pos)
         pos += 8
-        end = data.index(b"\x00", pos)
+        end = data.index(b"\x00", pos, pos + 32)  # stream names are at most 32 bytes with their terminator
         name = data[pos:end].decode("latin-1")
         pos = (end + 4) & ~3
         streams[name] = (root + offset, size)
@@ -145,7 +156,7 @@ def archive(data):
     try:
         bundle = zipfile.ZipFile(io.BytesIO(data))
         names = [info.filename for info in bundle.infolist()[:20000]]
-    except (zipfile.BadZipFile, ValueError, OSError):
+    except PARSE_ERRORS:
         return None
     dexes = [name for name in names if re.fullmatch(r"classes\d*\.dex", name)]
     kind = "apk" if "AndroidManifest.xml" in names or dexes else "jar" if any(
@@ -162,8 +173,9 @@ def archive(data):
         if info.file_size > 64 * 1024 * 1024:
             continue
         try:
-            header = dex_header(bundle.read(name)[:0x70])
-        except (zipfile.BadZipFile, RuntimeError, ValueError, OSError, NotImplementedError):
+            with bundle.open(name) as member:  # the header only, not the whole file
+                header = dex_header(member.read(0x70))
+        except PARSE_ERRORS:
             header = None
         for key, value in (header or {}).items():
             dex[key] += value
@@ -176,7 +188,17 @@ def archive(data):
 
 
 def package(data):
-    """Numbers and labels for .NET assemblies, APK, JAR, DEX and other ZIPs."""
+    """Numbers and labels for .NET assemblies, APK, JAR, DEX and other ZIPs. A structure that does not parse is the
+    parse_failed flag, never an error."""
+    try:
+        return parse(data)
+    except PARSE_ERRORS:
+        kind = "dotnet" if data[:2] == b"MZ" else "zip" if data[:4] == b"PK\x03\x04" else (
+            "dex" if data.startswith(b"dex\n") else "none")
+        return {"kind": kind, "flags": ["parse_failed"]}
+
+
+def parse(data):
     flags = set()
     summary = {"kind": "none"}
     if data[:2] == b"MZ":
