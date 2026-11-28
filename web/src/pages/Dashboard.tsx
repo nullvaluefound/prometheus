@@ -233,6 +233,16 @@ function WaitingLine({ item, onChange }: { item: WaitingItem; onChange: () => vo
       </>
     );
   }
+  if (item.kind === "ask_open") {
+    return (
+      <>
+        <span className="chip chip-warn">Question from a model</span>
+        <CaseLink id={item.case} href={caseHref(item.case, "investigation")} />
+        <code>{txt(item.id)}</code>
+        <Time utc={item.utc} relative />
+      </>
+    );
+  }
   if (item.kind === "candidate") {
     return (
       <>

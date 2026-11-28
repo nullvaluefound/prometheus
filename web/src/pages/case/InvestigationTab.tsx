@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from "react";
-import { api, type Artifact, type Investigation, type Ioc, type Lead, type Observation, type Question, type Task } from "../../api";
+import { api, type Artifact, type Ask, type Investigation, type Ioc, type Lead, type Observation, type Question, type Task } from "../../api";
 import { EvidenceLink } from "../../components/EvidenceLink";
 import { useToast } from "../../components/toast";
 import { Badge, ConfirmButton, Empty, ErrorNote, Loading, Note, Panel, Time } from "../../components/ui";
@@ -32,6 +32,7 @@ export function InvestigationTab({ ctx }: { ctx: CaseContext }) {
           <QuestionsPanel ctx={ctx} data={value} reload={data.reload} />
           <PlanPanel data={value} />
           <LeadsPanel ctx={ctx} data={value} reload={data.reload} />
+          <AsksPanel ctx={ctx} data={value} reload={data.reload} />
           <IocPanel ctx={ctx} data={value} />
           <LinksPanel ctx={ctx} data={value} reload={data.reload} />
         </>
@@ -446,5 +447,85 @@ function IocPanel({ ctx, data }: { ctx: CaseContext; data: Investigation }) {
         </div>
       )}
     </Panel>
+  );
+}
+
+function AsksPanel({ ctx, data, reload }: { ctx: CaseContext; data: Investigation; reload: () => void }) {
+  const rows = list<Ask>(data.asks).filter(isRecord);
+  if (rows.length === 0) return null;
+  const open = rows.filter((row) => row.state === "open");
+  return (
+    <Panel title={open.length ? `Questions from models (${open.length} open)` : "Questions from models"}>
+      <p className="muted small">
+        A case model asks with ask_operator when the tools cannot answer. Its question is model text. Your answer is shown to the models that read
+        this case, so write only what they may see.
+      </p>
+      <ul className="rows">
+        {rows
+          .slice()
+          .reverse()
+          .map((row) => (
+            <li key={txt(row.id)}>
+              <AskRow ctx={ctx} row={row} reload={reload} />
+            </li>
+          ))}
+      </ul>
+    </Panel>
+  );
+}
+
+function AskRow({ ctx, row, reload }: { ctx: CaseContext; row: Ask; reload: () => void }) {
+  const toast = useToast();
+  const [answer, setAnswer] = useState("");
+  const [busy, setBusy] = useState(false);
+  const send = async (body: { answer: string } | { dismiss: true }) => {
+    setBusy(true);
+    try {
+      await api.answerAsk(ctx.id, row.id, body);
+      toast(`${row.id} ${"dismiss" in body ? "dismissed" : "answered"}.`, "ok");
+      reload();
+    } catch (failure) {
+      toast(errorMessage(failure), "err");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="stack-sm">
+      <div className="question-head">
+        <code>{txt(row.id)}</code>
+        <Badge tone={row.state === "open" ? "warn" : row.state === "answered" ? "ok" : "muted"}>{txt(row.state)}</Badge>
+        <ModelMark row={row} />
+        <Time utc={row.utc} relative />
+      </div>
+      <p className="question-text">{txt(row.text)}</p>
+      {row.answer && (
+        <p className="small">
+          <strong>Answer</strong> ({txt(row.answered_by)}): {txt(row.answer)}
+        </p>
+      )}
+      {row.state === "open" && ctx.inactive === null && (
+        <form
+          className="stack-sm"
+          onSubmit={(event: FormEvent) => {
+            event.preventDefault();
+            if (answer.trim()) void send({ answer: answer.trim() });
+          }}
+        >
+          <label className="field">
+            <span>Your answer</span>
+            <textarea rows={2} maxLength={1000} value={answer} onChange={(event) => setAnswer(event.target.value)} />
+          </label>
+          <div className="form-actions">
+            <button type="submit" className="btn-small" disabled={busy || !answer.trim()}>
+              Answer
+            </button>
+            <button type="button" className="btn-secondary btn-small" disabled={busy} onClick={() => void send({ dismiss: true })}>
+              Dismiss
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
   );
 }

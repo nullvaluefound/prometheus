@@ -67,6 +67,12 @@ TOOLS = {
     "document_view": "Read one part of a document's content under an operator grant: macros (VBA source), links "
                      "(external relationships), pdf (URIs, Launch targets, JavaScript), rtf (object classes) or "
                      "shortcut (target, arguments, working directory). skip pages through a long part.",
+    "artifact_compare": "Compare two artifacts of the case for variant and family work: identical bytes, sizes, "
+                        "estimated byte, code-section and string overlap (0.0-1.0), imphash and rich header "
+                        "equality, and how many PE sections are byte-identical.",
+    "package_triage": "Triage managed code and packages: .NET metadata table counts (types, methods, P/Invoke, "
+                      "resources) and stream sizes, or an APK, JAR or DEX's entries, DEX ids, native libraries by "
+                      "ABI and signature files. Numbers and labels only.",
     "test_yara_rule": "Compile a YARA rule you wrote and run it over every artifact in the case. Returns whether it "
                       "compiled (or the error kind and line), whether it matched the artifact you named and how many "
                       "other artifacts it matched. Which rules and strings matched, and where, need an operator grant "
@@ -81,7 +87,7 @@ PAGED = {"artifact_strings", "ghidra_functions", "ghidra_xrefs", "yara_scan", "c
 EXCERPT_ONLY = {"ghidra_decompile", "rea_decompile", "artifact_imports", "bytes_view", "document_view"}
 # Tools whose results are numbers, offsets and Forge labels only. No grant applies to them, and none is needed.
 METADATA_ONLY = {"artifact_summary", "artifact_structure", "bytes_transform", "carve_scan", "string_search",
-                 "crypto_constants", "api_hash_resolve", "document_triage"}
+                 "crypto_constants", "api_hash_resolve", "document_triage", "artifact_compare", "package_triage"}
 MAX_TEST_RULE = 16384
 YARA_ERRORS = ("syntax_error", "undefined_identifier", "duplicate_identifier", "invalid_hex_string", "invalid_regex",
                "unreferenced_string", "module_not_allowed", "include_forbidden", "too_large", "other")
@@ -101,6 +107,7 @@ EXTRA = {
     "string_search": ({"query": {"type": "string", "pattern": "^[ -~]{4,64}$"},
                        "encoding": {"type": "string", "enum": ["both", "ascii", "utf16le"], "default": "both"},
                        "ignore_case": {"type": "boolean", "default": False}}, ["query"]),
+    "artifact_compare": ({"other": {"type": "string", "pattern": "^" + DIGEST + "$"}}, ["other"]),
     "document_view": ({"part": {"type": "string", "enum": list(documents.PARTS)},
                        "skip": {"type": "integer", "minimum": 0, "maximum": documents.MAX_SOURCE * 4, "default": 0}},
                       ["part"]),

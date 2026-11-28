@@ -35,6 +35,8 @@ MAX_LEADS = 500
 MAX_OBSERVATIONS = 5000
 MAX_CANDIDATES = 500
 MAX_IOCS = 1000
+MAX_OPEN_ASKS = 20
+ASK_ID = r"A[0-9]{1,4}"
 MAX_SCANNED_EVIDENCE = 1000  # evidence entries one search or coverage call reads, newest first
 IOC_TYPES = ("domain", "ip", "url", "email", "md5", "sha1", "sha256", "mutex", "registry_key", "file_path",
              "user_agent", "named_pipe", "service_name", "crypto_key", "other")
@@ -62,6 +64,9 @@ TOOLS = {
     "coverage": "Show what this case has examined: per artifact, which sample tools ran and how often, which "
                 "addresses were decompiled or cross-referenced, which tools have not run, and how many leads, "
                 "facts, indicators and proposals concern it.",
+    "ask_operator": "Ask the operator one question the tools cannot answer, such as where a sample came from, "
+                    "whether related files exist or what a case term means. It does not pause your work: carry on, "
+                    "and read the answer later under asks in case_overview.",
     "record_ioc": "Record one indicator a cited tool result shows: domain, ip, url, email, md5, sha1, sha256, mutex, "
                   "registry_key, file_path, user_agent, named_pipe, service_name, crypto_key or other. The value must "
                   "appear in the cited evidence for this artifact. Write it as the evidence shows it; the Forge "
@@ -113,6 +118,7 @@ SCHEMAS = {
                                           "default": 0},
                                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}, []),
     "coverage": schema({"artifact": DIGEST}, []),
+    "ask_operator": schema({"text": text(500), "artifact": DIGEST, "lead": pattern(LEAD_ID)}, ["text"]),
     "record_ioc": schema({"artifact": DIGEST, "type": {"type": "string", "enum": list(IOC_TYPES)}, "value": text(512),
                           "evidence": array(DIGEST, 8, 1), "address": pattern(policy.ADDRESS),
                           "offset": {"type": "integer", "minimum": 0, "maximum": policy.MAX_ARTIFACT},
@@ -213,8 +219,8 @@ def store_path(state, case_id):
 
 def empty():
     return {"version": 1, "questions": [], "leads": [], "observations": [], "plan": None, "candidates": [],
-            "run": None, "runs": [], "links": [], "inherited": [], "iocs": [],
-            "counters": {"Q": 0, "L": 0, "O": 0, "C": 0, "R": 0, "I": 0}}
+            "run": None, "runs": [], "links": [], "inherited": [], "iocs": [], "asks": [],
+            "counters": {"Q": 0, "L": 0, "O": 0, "C": 0, "R": 0, "I": 0, "A": 0}}
 
 
 def load(state, case_id):
@@ -401,6 +407,22 @@ def apply(name, values, context):
     if name == "record_ioc":
         reply = record_ioc(context, values)
         return reply, {"ioc": reply["ioc"]}, taint
+    if name == "ask_operator":
+        if values.get("artifact"):
+            context.require_admitted([values["artifact"]])
+
+        def change(data):
+            if values.get("lead"):
+                find(data["leads"], values["lead"], "unknown_lead")
+            if sum(row["state"] == "open" for row in data["asks"]) >= MAX_OPEN_ASKS:
+                raise InvestigationError("too_many_open_asks")
+            row = {"id": next_id(data, "A"), "state": "open", "text": values["text"],
+                   "artifact": values.get("artifact"), "lead": values.get("lead"), "answer": None,
+                   "answered_by": None, "answered_utc": None, **context.stamp()}
+            data["asks"].append(row)
+            return row["id"]
+        ask = update(state, case_id, change)
+        return {"status": "asked", "ask": ask}, {"ask": ask}, taint
     if name == "add_lead":
         context.require_admitted([values["artifact"]])
 
@@ -517,7 +539,10 @@ def overview(data, offset, limit, active, taint):
             "leads": leads, "page": {"offset": offset, "limit": limit, "total": len(data["leads"])},
             "observations": len(data["observations"]), "candidates": candidates,
             "iocs": [{"id": row["id"], "type": row["type"], "artifact": row["artifact"],
-                      "value": shown(row, "value", active, taint)} for row in (data.get("iocs") or [])[-50:]]}
+                      "value": shown(row, "value", active, taint)} for row in (data.get("iocs") or [])[-50:]],
+            # The question is model text; the answer is the operator's.
+            "asks": [{"id": row["id"], "state": row["state"], "text": shown(row, "text", active, taint),
+                      "answer": row.get("answer")} for row in (data.get("asks") or [])[-20:]]}
 
 
 def lead_detail(data, lead_id, active, taint):
@@ -734,7 +759,7 @@ def set_links(state, case_id, links, snapshots, operator):
 def operator_view(data):
     """Everything, for the signed-in operator. Model-written text is marked as such."""
     return {key: data[key] for key in ("questions", "leads", "observations", "plan", "candidates", "run", "runs",
-                                       "links", "inherited", "iocs")}
+                                       "links", "inherited", "iocs", "asks")}
 
 
 def gate(data, manifest):
@@ -935,3 +960,15 @@ def record_ioc(context, values):
         return row["id"], True
     ioc, created = update(context.state, context.case_id, change)
     return {"status": "recorded" if created else "exists", "ioc": ioc}
+
+
+def answer_ask(state, case_id, ask_id, answer, operator):
+    """The operator answers a model's question, or dismisses it with answer None."""
+    def change(data):
+        row = find(data["asks"], ask_id, "unknown_ask")
+        if row["state"] != "open":
+            raise InvestigationError("ask_closed")
+        row.update(state="answered" if answer else "dismissed", answer=answer, answered_by=operator,
+                   answered_utc=now())
+        return dict(row)
+    return update(state, case_id, change)

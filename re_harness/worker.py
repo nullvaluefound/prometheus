@@ -13,7 +13,7 @@ import tempfile
 import traceback
 from pathlib import Path
 
-from . import case, decoding, documents, policy, providers, statics
+from . import case, decoding, documents, packages, policy, providers, statics
 
 ROOT = Path("/case")
 FIXTURE = Path("/opt/fixtures/benign.elf")
@@ -219,6 +219,12 @@ def analyze(request, full=False):
         summary, raw = static(name, path.read_bytes(), digest, options)
     elif name == "test_yara_rule":
         summary, raw = yara_test(digest, options["rule"])
+    elif name == "artifact_compare":
+        other, _, _ = artifact(options["other"])
+        summary, raw = packages.compare(path.read_bytes(), other.read_bytes()), None
+        summary["other"] = options["other"]
+    elif name == "package_triage":
+        summary, raw = packages.package(path.read_bytes()), None
     elif name in ("document_triage", "document_view"):
         summary, content = documents.triage(path.read_bytes())
         raw = None

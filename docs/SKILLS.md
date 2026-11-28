@@ -22,6 +22,8 @@ Skills advise; code enforces. Every rule that must hold is in the broker, the in
 | `anti-analysis` | anti-debug, anti-VM, sandbox checks, AMSI and ETW patching, unhooking, prompt injection aimed at AI, and what to detect | native, evidence, review |
 | `document-triage` | Office macros (OLE and OOXML), remote templates, DDE, embedded objects, PDF JavaScript and actions, RTF objects, LNK files, and reading them with `document_view` | all |
 | `script-triage` | measuring a script, peeling encoded layers with recipes, the patterns underneath | native, evidence, review |
+| `package-triage` | .NET metadata counts, P/Invoke and resources; APK, JAR and DEX structure, native libraries and signatures | all |
+| `variant-analysis` | reading `artifact_compare` scores, what they suggest, finding what changed | native, evidence, review |
 | `detection-engineering` | anchoring a YARA rule on recorded facts, testing it with `test_yara_rule`, handing it to the operator with detection ideas | native, evidence, review |
 
 Skills that point at a tool or skill a role lacks say to skip that step, and a test checks that every skill a role can load names only skills that role can load, unless the line names a tool the role lacks.

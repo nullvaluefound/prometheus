@@ -208,8 +208,9 @@ def tool_arguments(tool, body):
 
 # ---- Grant requests and the attention queue ---------------------------------------------------------------
 
-COLLECTIONS = ("tools", "grants", "requests", "questions", "candidates", "evidence", "leads", "investigation")
+COLLECTIONS = ("tools", "grants", "requests", "questions", "candidates", "evidence", "leads", "investigation", "asks")
 STATE_MESSAGES = {
+    "ask_closed": "That question was already answered or dismissed.",
     "question_closed": "That question is closed. Reopen it first.",
     "invalid_transition": "That question cannot move to that state from where it is.",
     "candidate_already_decided": "That proposal was already decided.",
@@ -286,6 +287,9 @@ def waiting(state, cases, task_rows=()):
                               "check": (candidate.get("check") or {}).get("result"),
                               "verdict": (candidate.get("verdicts") or [{}])[-1].get("verdict"),
                               "utc": candidate.get("utc")})
+        for ask in data.get("asks") or []:
+            if ask.get("state") == "open":
+                items.append({"kind": "ask_open", "case": row["id"], "id": ask["id"], "utc": ask.get("utc")})
         for question in data["questions"]:
             if question.get("state") in ("proposed", "answer_proposed"):
                 items.append({"kind": "question_" + question["state"], "case": row["id"], "id": question["id"],
@@ -417,6 +421,7 @@ class Api:
             ("POST", ("cases", "{}", "questions", "{}", "state")): self.question_state,
             ("POST", ("cases", "{}", "questions", "{}", "split")): self.split_question,
             ("POST", ("cases", "{}", "leads", "{}", "state")): self.lead_state,
+            ("POST", ("cases", "{}", "asks", "{}")): self.answer_ask,
             ("POST", ("cases", "{}", "candidates", "{}", "check")): self.check_candidate,
             ("POST", ("cases", "{}", "candidates", "{}", "review")): self.review_candidate,
             ("POST", ("cases", "{}", "candidates", "{}", "record")): self.record_candidate,
@@ -1512,3 +1517,21 @@ class Api:
             return HTTPStatus.OK, library.read(args[0], params.get("path"))
         except KeyError as error:
             raise ApiError(HTTPStatus.NOT_FOUND, "unknown_file", "No such file in this library.") from error
+
+    def answer_ask(self, handler, operator, args, params):
+        """Answer a case model's question with {answer}, or dismiss it with {dismiss: true}."""
+        case_id, ask_id = args
+        folder, record = require_case(self.app, case_id)
+        require_open(record)
+        require_id(ask_id, investigation.ASK_ID, "unknown_ask")
+        body = self.body(handler)
+        answer, dismiss = body.get("answer"), body.get("dismiss")
+        if dismiss is True and answer is None:
+            text = None
+        elif isinstance(answer, str) and 1 <= len(investigation.clean(answer)) <= 1000 and dismiss in (None, False):
+            text = investigation.clean(answer)
+        else:
+            raise bad("Send an answer of 1-1000 characters, or dismiss: true.")
+        return HTTPStatus.OK, self.state_write(case_id, operator, "ask_answered" if text else "ask_dismissed",
+                                               lambda: investigation.answer_ask(self.state, case_id, ask_id, text,
+                                                                                operator), ask=ask_id)
