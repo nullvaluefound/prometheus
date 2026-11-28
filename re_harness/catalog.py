@@ -10,7 +10,8 @@ is image metadata, never sample data, and only operators see it.
 import json
 import re
 
-from . import accounts
+# The worker imports this module in the Apprentice image, which leaves the host modules out (.dockerignore): the
+# host half below imports accounts where it runs, never at the top.
 
 FIXTURE = "/opt/fixtures/benign.elf"
 MAX_LISTED = 400
@@ -140,6 +141,8 @@ def collect():
 # ---- On the host: validate and keep the last catalog ------------------------------------------------------------
 
 def path(state):
+    from . import accounts
+
     return accounts.folder(state) / "tool_catalog.json"
 
 
@@ -168,6 +171,8 @@ def validate(value):
 
 
 def save(state, image, providers, utc):
+    from . import accounts
+
     accounts.write_private(path(state), (json.dumps({"image": image, "utc": utc, "providers": providers},
                                                     ensure_ascii=True) + "\n").encode("ascii"))
 
