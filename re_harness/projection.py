@@ -1,6 +1,6 @@
 """Validate and reconstruct worker results before evidence crosses into MCP."""
 
-from . import api_names, policy, statics
+from . import api_names, documents, policy, statics
 
 
 def invalid():
@@ -433,6 +433,80 @@ def yara_test(value):
             "matches_truncated": boolean(value["matches_truncated"])}
 
 
+def counts(value, keys, maximum=10 ** 7):
+    if not isinstance(value, dict) or not set(value) <= set(keys):
+        raise invalid()
+    return {key: number(count, maximum) for key, count in value.items()}
+
+
+DOCUMENT_NUMBERS = {"streams", "vba_modules", "vba_source_bytes", "parts", "encrypted_members", "external_relationships",
+                    "dde_fields", "obfuscated_names", "base64_runs", "longest_base64_run", "char_code_calls",
+                    "concatenations", "lines", "longest_line"}
+
+
+def document_summary(value, arguments, view):
+    if not isinstance(value, dict) or value.get("format") not in documents.FORMATS:
+        raise invalid()
+    allowed = DOCUMENT_NUMBERS | {"format", "size", "flags", "autoexec_keywords", "suspicious_keywords", "keywords",
+                                  "streams", "controls", "lnk", "language", "markers", "base64_run_offsets"}
+    if view:
+        allowed |= {"view"}
+    if not value.keys() <= allowed or not {"format", "size", "flags"} <= value.keys():
+        raise invalid()
+    result = {"format": value["format"], "size": number(value["size"])}
+    flags = listed(value["flags"], len(documents.FLAGS))
+    if not set(flags) <= set(documents.FLAGS):
+        raise invalid()
+    result["flags"] = flags
+    for key in DOCUMENT_NUMBERS & value.keys():
+        if key == "streams" and isinstance(value[key], list):
+            continue
+        result[key] = number(value[key], 2 ** 40)
+    if isinstance(value.get("streams"), list):
+        result["streams"] = []
+        for row in listed(value["streams"], documents.MAX_ITEMS):
+            object_fields(row, {"offset", "length", "flate"})
+            result["streams"].append({"offset": number(row["offset"]), "length": number(row["length"]),
+                                      "flate": boolean(row["flate"])})
+    if "autoexec_keywords" in value:
+        result["autoexec_keywords"] = counts(value["autoexec_keywords"], documents.AUTOEXEC)
+    if "suspicious_keywords" in value:
+        result["suspicious_keywords"] = counts(value["suspicious_keywords"], documents.SUSPICIOUS)
+    if "keywords" in value:
+        result["keywords"] = counts(value["keywords"], documents.PDF_KEYWORDS)
+    if "controls" in value:
+        result["controls"] = counts(value["controls"], ("object", "objdata", "objclass", "objupdate", "objemb",
+                                                        "objlink", "bin"))
+    if "lnk" in value:
+        shortcut = object_fields(value["lnk"], {"flags", "file_attributes", "show_command", "arguments_length",
+                                                "target_kind"})
+        lnk_flags = listed(shortcut["flags"], len(documents.LNK_FLAGS))
+        if not set(lnk_flags) <= set(documents.LNK_FLAGS) or shortcut["target_kind"] not in documents.TARGET_KINDS:
+            raise invalid()
+        result["lnk"] = {"flags": lnk_flags, "file_attributes": number(shortcut["file_attributes"], 0xFFFFFFFF),
+                         "show_command": number(shortcut["show_command"], 0xFFFFFFFF),
+                         "arguments_length": number(shortcut["arguments_length"], 65535),
+                         "target_kind": shortcut["target_kind"]}
+    if "language" in value:
+        if value["language"] not in documents.LANGUAGES:
+            raise invalid()
+        result["language"] = value["language"]
+        markers = documents.SCRIPT_MARKERS.get(value["language"], ())
+        result["markers"] = counts(value.get("markers", {}), markers)
+    if "base64_run_offsets" in value:
+        result["base64_run_offsets"] = [
+            {"offset": number(object_fields(row, {"offset", "length"})["offset"]), "length": number(row["length"])}
+            for row in listed(value["base64_run_offsets"], 32)]
+    if view:
+        window = object_fields(value["view"], {"part", "skip", "returned", "total"})
+        if window["part"] != arguments["part"] or window["skip"] != arguments["skip"]:
+            raise invalid()
+        result["view"] = {"part": window["part"], "skip": window["skip"],
+                          "returned": number(window["returned"], documents.VIEW_CHARS),
+                          "total": number(window["total"], 2 ** 31)}
+    return result
+
+
 def project(reply, name, arguments, include, rules=None):
     required = {"tool", "artifact", "artifact_bytes", "summary"}
     if name in policy.METADATA_ONLY and include:
@@ -462,6 +536,8 @@ def project(reply, name, arguments, include, rules=None):
         summary = structure_summary(summary)
     elif name == "test_yara_rule":
         summary = yara_test(summary)
+    elif name in ("document_triage", "document_view"):
+        summary = document_summary(summary, arguments, name == "document_view")
     elif name in STATIC_ROW:
         summary = static_page(name, summary, arguments)
     elif name in policy.PAGED:

@@ -26,8 +26,8 @@ Do these steps in order. Do not skip step 6.
    |---|---|---|
    | `PE candidate` | read `summary.pe`, then `artifact_structure` for packing signs | `pe-triage`, `packing-and-entropy` |
    | `ELF` | read `summary.elf` | `elf-triage` |
-   | `ZIP candidate`, `unknown` | `carve_scan` for embedded files, `artifact_structure` for entropy | `packing-and-entropy` |
-   | `script` | `string_search` for encoded blobs and `bytes_transform` to decode them (skip it if you lack it), then `artifact_strings` | `decode-and-config`, `string-triage` |
+   | `ZIP candidate`, `unknown` | `document_triage` for Office, PDF, RTF and LNK files; `carve_scan` for embedded files | `document-triage`, `packing-and-entropy` |
+   | `script` | `document_triage`, then `bytes_transform` to decode encoded runs (skip it if you lack it) | `script-triage`, `decode-and-config` |
 
 4. **Get capabilities.** Call `capa_triage` with `{"artifact": "<sha256>"}`. Then call `yara_scan` once; IF it is refused with `yara_rules_not_imported` THEN skip it. Load `capa-yara` to read the results.
 5. **Go deeper only if the question needs it**, with the tools your role has. IF a tool or skill below is not in your lists THEN skip it, and say in your answer what it would show.
