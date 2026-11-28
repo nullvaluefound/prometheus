@@ -414,6 +414,12 @@ def main():
             export_file(*args)
         elif mode == "yara-rules" and not args:
             import_rules()
+        elif mode == "catalog" and not args:
+            # Image metadata only: each provider's own tool list, read against the benign fixture.
+            if (ROOT / "case.json").exists():
+                raise ValueError("catalog_requires_blank_worker")
+            from . import catalog
+            emit(catalog.collect())
         elif mode == "fixture":
             if (ROOT / "case.json").exists():
                 raise ValueError("fixture_requires_blank_worker")

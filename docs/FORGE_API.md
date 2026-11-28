@@ -244,6 +244,11 @@ The Forge assistant is one conversation per signed-in operator (docs/ASSISTANT.m
 - `DELETE api/assistant` clears the operator's conversation and its open cards and returns `{ cleared: true }`. It returns 409 `action_running` while a confirmed card is still running.
 - `POST api/assistant/actions/{id}` with `{ decision: "confirm" | "dismiss", task? }` decides one of the operator's own cards and returns the card. Confirm runs the card through its API route as the operator; a refusal from that route leaves the card `failed` with the route's message. An `admit_artifact` card needs `task`: the `ingest` task of the upload the operator made from the card, in the card's case, started after the card and used by no other card. A card a cloud model wrote fails with `cloud_not_allowed` once a case it touches stops allowing cloud models. It returns 404 `unknown_action` for another operator's card and 409 `action_already_decided` once decided.
 
+### Tool catalog
+- `GET api/tools/catalog` returns `{ image, refreshed_utc, stale, providers, gateway }`. Each provider is `{ id, name, kind: "mcp" | "cli" | "library" | "builtin", version, where, live, exposed: [{tool, upstream, description}], offers }`. `offers` is null until listed for the current image; once listed it is `{ status: "listed" | "failed", reason?, tools: [{name, description, read_only, inputs, exposed_as}] }`.
+- `POST api/tools/catalog` returns `202 {task}` (kind `catalog`). The task runs a blank offline worker that lists every MCP server's and CLI's own tools, and saves the result for the current image.
+- `GET api/policy` tools carry `provider`, the catalog id of their provider.
+
 ### Library
 The role files and skills, read from the Forge's checkout on every request, so an edit there shows on the next load (the Agents and Skills pages).
 - `GET api/library/{agents|skills}` returns `{ kind, root, files: LibraryEntry[] }`. An entry is `{ path, size, modified_utc, title }`, plus for an `AGENTS.md` its `role`, `use`, `tools` and loadable `skills`, and for a `SKILL.md` its `skill`, `description`, the `roles` that may load it and any `pinned` roles.

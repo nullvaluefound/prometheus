@@ -513,3 +513,6 @@ td code { overflow-wrap: anywhere; }
   .library { grid-template-columns: minmax(0, 1fr); }
   .file-tree { position: static; max-height: 22rem; }
 }
+.offers { margin-top: .8rem; }
+.offers > summary { cursor: pointer; color: var(--muted); font-size: .88rem; }
+.offers[open] > summary { margin-bottom: .6rem; color: var(--text); }
