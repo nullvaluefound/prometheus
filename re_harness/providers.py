@@ -149,7 +149,7 @@ def yara_compile(source):
     return rules
 
 
-def yara_match(rules, **target):
+def yara_match(rules, timeout=YARA_TIMEOUT, **target):
     import yara
 
     def module(data):
@@ -158,7 +158,7 @@ def yara_match(rules, **target):
         return yara.CALLBACK_CONTINUE
 
     yara.set_config(max_match_data=YARA_MATCH_DATA)
-    return rules.match(**target, timeout=YARA_TIMEOUT, modules_callback=module, console_callback=quiet)
+    return rules.match(**target, timeout=timeout, modules_callback=module, console_callback=quiet)
 
 
 def yara_meta(meta):

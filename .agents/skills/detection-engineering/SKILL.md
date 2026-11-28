@@ -51,12 +51,13 @@ Call `test_yara_rule` with `{"artifact": "<sha256 of the sample>", "rule": "<rul
 | `target_matched` false | a string or the condition is wrong | check offsets with `string_search`; loosen one string |
 | `target_matched` true, `other_artifacts_matched` 0 | matches this sample only | fine for one sample; for a family, test on its siblings in the case |
 | `other_artifacts_matched` above 0 | matches other files in the case | good if they are the same family; otherwise tighten |
-| a string's `offsets` | where it matched | confirm they are inside the routine you meant |
+
+Which rules and strings matched, and at which offsets, is released only under an operator grant, because a rule's conditions can read the sample's bytes. Without it, test one change at a time and read `target_matched`; the operator can see the offsets by running the same test on the case's Tools tab.
 
 The case's artifacts are the only corpus here. Say in your finding that the rule was not tested against clean software.
 
 ## 4. Hand it over
 
-Record the passing test with `record_observation`, citing the `test_yara_rule` evidence id: "Rule Family_Config_Decoder compiles and matches <sha256> at offsets 4096 and 8210, and no other case artifact." Then call `propose_finding` with the rule text in the claim or limitations. The operator imports rules into the case. Behavior you saw can also become Sigma or EDR detection ideas in the finding: the command lines, registry keys, files and mutexes, written plainly and defanged.
+Record the passing test with `record_observation`, citing the `test_yara_rule` evidence id: "Rule Family_Config_Decoder compiles, matches <sha256> and no other case artifact." Then call `propose_finding` with the rule text in the claim or limitations. The operator imports rules into the case. Behavior you saw can also become Sigma or EDR detection ideas in the finding: the command lines, registry keys, files and mutexes, written plainly and defanged.
 
 **Rules again:** anchor rules on recorded facts; test before you propose; the operator imports.

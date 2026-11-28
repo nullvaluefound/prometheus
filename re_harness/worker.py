@@ -130,6 +130,7 @@ def static(name, data, digest, options):
 
 MAX_RULE_ARTIFACTS = 64
 MAX_RULE_ROWS = 64
+RULE_BUDGET = 120  # seconds for one whole test, inside the worker's 155
 
 
 def yara_error(error):
@@ -147,20 +148,33 @@ def yara_error(error):
 
 
 def yara_test(target, rule):
-    """Compile a model-written rule with the operator rules' guards and scan every artifact in the case."""
+    """Compile a model-written rule with the operator rules' guards and scan the case's artifacts, the named one
+    first, within one time budget. Returns (summary, matches): the summary says only whether the named artifact
+    matched and how many others did; the matches (rule names, string ids, offsets) are released under a grant."""
+    import time
     import yara
 
     try:
         rules = providers.yara_compile(rule.encode("ascii"))
     except (yara.Error, ValueError, UnicodeError) as error:
-        return yara_error(error)
+        return yara_error(error), {"matches": [], "matches_truncated": False}
+    deadline = time.monotonic() + RULE_BUDGET
     data = case.read_case(ROOT)
     digests = sorted(data["artifacts"], key=lambda digest: digest != target)[:MAX_RULE_ARTIFACTS]
-    rows, errors = [], 0
+    rows, errors, scanned, truncated = [], 0, 0, False
     for digest in digests:
+        remaining = deadline - time.monotonic()
+        if remaining < 2:
+            truncated = True
+            break
+        scanned += 1
         try:
             path = case.artifact_path(ROOT, digest)
-            matches = providers.yara_match(rules, filepath=str(path))
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > policy.MAX_ARTIFACT:
+                raise ValueError("artifact_type_or_size")
+            matches = providers.yara_match(rules, timeout=max(1, int(min(remaining, providers.YARA_TIMEOUT))),
+                                           filepath=str(path))
         except (yara.Error, OSError, ValueError):
             errors += 1
             continue
@@ -171,10 +185,10 @@ def yara_test(target, rule):
                         "offsets": [hit.offset for hit in found.instances[:8]]}
                        for found in item.strings[:16] if policy.match(found.identifier, policy.YARA_STRING)]
             rows.append({"artifact": digest, "rule": item.rule, "strings": strings})
-    return {"compiled": True, "rules": len(list(rules)), "artifacts_scanned": len(digests), "scan_errors": errors,
-            "target_matched": any(row["artifact"] == target for row in rows),
-            "other_artifacts_matched": len({row["artifact"] for row in rows} - {target}),
-            "matches": rows[:MAX_RULE_ROWS], "matches_truncated": len(rows) > MAX_RULE_ROWS}
+    summary = {"compiled": True, "rules": len(list(rules)), "artifacts_scanned": scanned, "scan_errors": errors,
+               "scan_truncated": truncated, "target_matched": any(row["artifact"] == target for row in rows),
+               "other_artifacts_matched": len({row["artifact"] for row in rows} - {target})}
+    return summary, {"matches": rows[:MAX_RULE_ROWS], "matches_truncated": len(rows) > MAX_RULE_ROWS}
 
 
 def case_rules(digest):
@@ -204,7 +218,7 @@ def analyze(request, full=False):
     elif name in STATIC_TOOLS:
         summary, raw = static(name, path.read_bytes(), digest, options)
     elif name == "test_yara_rule":
-        summary, raw = yara_test(digest, options["rule"]), None
+        summary, raw = yara_test(digest, options["rule"])
     elif name == "artifact_compare":
         other, _, _ = artifact(options["other"])
         summary, raw = packages.compare(path.read_bytes(), other.read_bytes()), None

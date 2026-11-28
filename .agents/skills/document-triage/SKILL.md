@@ -29,6 +29,7 @@ Call `document_triage` with `{"artifact": "<sha256>"}`. Read `format` and `flags
 | `rtf_ole_object`, `rtf_equation_editor` | an embedded OLE object; Equation Editor objects exploit CVE-2017-11882 | T1203 | part `rtf`; `carve_scan` |
 | `lnk_arguments`, `lnk_runs_interpreter` | a shortcut that starts `target_kind` (powershell, cmd, mshta, …) with arguments | T1204.002, T1547.009 | part `shortcut` |
 | `parse_failed` | the structure is malformed, sometimes on purpose | | `carve_scan`, `string_search` |
+| `limits_reached` | a Forge limit (modules, decompressed bytes, scan starts) stopped the parse early: counts are a floor | T1027 when the padding looks deliberate | say the triage is partial; `carve_scan`, `string_search` over the rest |
 
 ## 2. Read the content
 
