@@ -7,9 +7,11 @@ an operator grant. Nothing here executes a macro, follows a link or renders a do
 """
 
 import io
+import json
 import re
 import struct
 import zipfile
+import zlib
 
 MAX_STREAMS = 512
 MAX_STREAM = 16 * 1024 * 1024
@@ -17,6 +19,12 @@ MAX_SOURCE = 64 * 1024  # macro source kept per document
 MAX_ITEMS = 64
 MAX_ZIP_MEMBERS = 2000
 MAX_ZIP_PART = 4 * 1024 * 1024
+MAX_ZIP_TOTAL = 64 * 1024 * 1024  # decompressed bytes read from one archive, across all its parts
+MAX_PROJECTS = 16  # VBA projects (dir streams) read per document
+MAX_MODULES = 256  # VBA modules read per document
+MAX_VBA_WORK = 64 * 1024 * 1024  # stream bytes read plus bytes decompressed for VBA, per document
+MAX_KEYWORD_TEXT = 4 * 1024 * 1024  # macro source the keyword counts run over
+MAX_STARTS = 4096  # places a PDF content pattern is tried at, per pattern
 FORMATS = ("ole", "ooxml", "zip", "pdf", "rtf", "lnk", "script", "unknown")
 AUTOEXEC = ("autoopen", "auto_open", "autoexec", "autoclose", "auto_close", "document_open", "documentopen",
             "document_close", "workbook_open", "workbook_activate", "workbook_beforeclose")
@@ -46,11 +54,16 @@ FLAGS = ("vba_project", "autoexec_macro", "suspicious_macro_keyword", "encrypted
          "remote_template", "dde_field", "embedded_ole", "activex", "excel4_macro_sheet", "pdf_javascript",
          "pdf_auto_action", "pdf_launch", "pdf_embedded_file", "rtf_ole_object", "rtf_equation_editor",
          "lnk_arguments", "lnk_runs_interpreter", "script_obfuscation", "script_download", "script_encoded_command",
-         "parse_failed")
+         "parse_failed", "limits_reached")
+PARSE_ERRORS = (struct.error, IndexError, ValueError, MemoryError, zlib.error, EOFError, zipfile.BadZipFile)
 
 
 class Malformed(ValueError):
     """A structure that does not parse; triage records it as a flag and carries on."""
+
+
+class TooLarge(Malformed):
+    """A structure bigger than a Forge limit: triage flags limits_reached."""
 
 
 # ---- OLE compound files ---------------------------------------------------------------------------------------
@@ -70,22 +83,26 @@ class Compound:
         if self.sector not in (512, 4096) or self.mini != 64:
             raise Malformed("ole_header")
         self.cutoff = struct.unpack_from("<I", data, 0x38)[0]
+        sectors = len(data) // self.sector - 1  # sector n starts at (n + 1) * sector size
+        per_fat = self.sector // 4
+        needed = -(-sectors // per_fat)  # FAT sectors it takes to map every sector in the file
         fat_ids = list(struct.unpack_from("<109I", data, 0x4C))
         difat, count = struct.unpack_from("<II", data, 0x44)
-        per = self.sector // 4 - 1
+        visited = set()
         for _ in range(min(count, 4096)):
-            if difat in (FREE, END):
+            if len(fat_ids) >= needed or difat in (FREE, END) or difat >= sectors or difat in visited:
                 break
-            entries = struct.unpack_from("<%dI" % (per + 1), self.read_sector(difat))
-            fat_ids += entries[:per]
-            difat = entries[per]
-        self.fat = []
-        for sid in fat_ids:
-            if sid in (FREE, END):
-                continue
-            self.fat += struct.unpack_from("<%dI" % (self.sector // 4), self.read_sector(sid))
-            if len(self.fat) > 64 * 1024 * 1024:
-                raise Malformed("ole_fat")
+            visited.add(difat)
+            entries = struct.unpack_from("<%dI" % per_fat, self.read_sector(difat))
+            fat_ids += entries[:per_fat - 1]
+            difat = entries[per_fat - 1]
+        self.fat, used = [], set()
+        for sid in fat_ids[:needed]:
+            # FAT sectors map sector ids by position: the valid list is a prefix, and nothing past it is trusted.
+            if sid in (FREE, END) or sid >= sectors or sid in used:
+                break
+            used.add(sid)
+            self.fat += struct.unpack_from("<%dI" % per_fat, self.read_sector(sid))
         self.entries = []
         directory = self.chain(struct.unpack_from("<I", data, 0x30)[0])
         for start in range(0, min(len(directory), 128 * 65536), 128):
@@ -123,7 +140,7 @@ class Compound:
             seen.add(sid)
             out += self.read_sector(sid)
             if len(out) > MAX_STREAM:
-                raise Malformed("ole_stream_too_large")
+                raise TooLarge("ole_stream_too_large")
             sid = self.fat[sid]
         return bytes(out[:size]) if size is not None else bytes(out)
 
@@ -150,13 +167,15 @@ class Compound:
             if entry["type"] == 1:
                 stack.append((entry["child"], path + "/"))
 
-    def stream(self, path):
+    def stream(self, path, budget=None):
         index = self.paths.get(path.lower())
         if index is None or self.entries[index]["type"] != 2:
             return None
         entry = self.entries[index]
         if entry["size"] > MAX_STREAM:
-            raise Malformed("ole_stream_too_large")
+            raise TooLarge("ole_stream_too_large")
+        if budget is not None and not budget.take(entry["size"]):
+            return None
         if entry["size"] < self.cutoff:
             return self.mini_chain(entry["start"], entry["size"])
         return self.chain(entry["start"], entry["size"])
@@ -165,8 +184,24 @@ class Compound:
         return [path for path, index in self.paths.items() if self.entries[index]["type"] == 2]
 
 
-def decompress_vba(data):
-    """MS-OVBA 2.4.1 decompression of a compressed container."""
+class Budget:
+    """One bound on the work a document's VBA takes, stream bytes read plus bytes decompressed, across every
+    project in it. When it runs out, reading stops and the document is flagged limits_reached."""
+
+    def __init__(self, limit=MAX_VBA_WORK):
+        self.left = limit
+        self.exhausted = False
+
+    def take(self, size):
+        if size > self.left:
+            self.exhausted = True
+            return False
+        self.left -= size
+        return True
+
+
+def decompress_vba(data, limit=MAX_STREAM):
+    """MS-OVBA 2.4.1 decompression of a compressed container, to at most limit bytes."""
     if not data or data[0] != 1:
         raise Malformed("vba_container")
     out = bytearray()
@@ -179,6 +214,8 @@ def decompress_vba(data):
         if not header & 0x8000:
             out += data[pos:pos + 4096]
             pos += 4096
+            if len(out) > limit:
+                raise TooLarge("vba_too_large")
             continue
         while pos < chunk_end:
             flags = data[pos]
@@ -200,22 +237,41 @@ def decompress_vba(data):
                 length = (token & (0xFFFF >> bits)) + 3
                 if offset > len(out) - start:
                     raise Malformed("vba_offset")
-                for _ in range(length):
-                    out.append(out[-offset])
-        if len(out) > MAX_STREAM:
-            raise Malformed("vba_too_large")
+                if len(out) + length > limit:
+                    raise TooLarge("vba_too_large")
+                begin = len(out) - offset
+                if offset >= length:
+                    out += out[begin:begin + length]
+                else:  # the copy overlaps what it writes: it repeats the last offset bytes
+                    pattern = bytes(out[begin:])
+                    out += (pattern * (length // offset + 1))[:length]
+        if len(out) > limit:  # literals: at most one chunk's worth past the limit before this check
+            raise TooLarge("vba_too_large")
     return bytes(out)
 
 
-def vba_modules(compound):
-    """[(module stream path, source text)] for every VBA project in the compound file."""
-    modules = []
+def vba_modules(compound, budget, modules=None):
+    """[(module stream path, source text)] for every VBA project in the compound file, appended to modules. Each
+    (stream, offset) is read once, and the projects, modules and work are bounded across the document."""
+    modules = [] if modules is None else modules
+    done, projects = set(), 0
     for path in compound.streams():
         if not path.endswith("/dir") and path != "dir":
             continue
+        projects += 1
+        if projects > MAX_PROJECTS or len(modules) >= MAX_MODULES:
+            budget.exhausted = True
+            break
         folder = path[:-3]
         try:
-            records = decompress_vba(compound.stream(path) or b"")
+            raw = compound.stream(path, budget)
+            if raw is None:
+                continue
+            records = decompress_vba(raw, min(MAX_STREAM, budget.left))
+            budget.take(len(records))
+        except TooLarge:
+            budget.exhausted = True
+            continue
         except Malformed:
             continue
         codepage, stream_name, pos = 1252, None, 0
@@ -237,19 +293,29 @@ def vba_modules(compound):
                     name = stream_name.decode("cp%d" % codepage)
                 except (LookupError, UnicodeDecodeError):
                     name = stream_name.decode("latin-1")
-                raw = compound.stream(folder + name)
-                if raw is None:
+                stream_name = None
+                if (folder + name.lower(), offset) in done:
                     continue
+                done.add((folder + name.lower(), offset))
+                if len(modules) >= MAX_MODULES:
+                    budget.exhausted = True
+                    break
                 try:
-                    code = decompress_vba(raw[offset:])
+                    raw = compound.stream(folder + name, budget)
+                    if raw is None:
+                        continue
+                    code = decompress_vba(raw[offset:], min(MAX_STREAM, budget.left))
+                except TooLarge:
+                    budget.exhausted = True
+                    continue
                 except Malformed:
                     continue
+                budget.take(len(code))
                 try:
                     text = code.decode("cp%d" % codepage)
                 except (LookupError, UnicodeDecodeError):
                     text = code.decode("latin-1")
                 modules.append((folder + name, text))
-                stream_name = None
     return modules
 
 
@@ -267,8 +333,10 @@ def macro_summary(modules, summary, content, flags):
     source = "\n".join(text for _, text in modules)
     summary["vba_modules"] = len(modules)
     summary["vba_source_bytes"] = len(source)
-    autoexec = keyword_counts(source, AUTOEXEC)
-    suspicious = keyword_counts(source, SUSPICIOUS)
+    if len(source) > MAX_KEYWORD_TEXT:
+        flags.add("limits_reached")
+    autoexec = keyword_counts(source[:MAX_KEYWORD_TEXT], AUTOEXEC)
+    suspicious = keyword_counts(source[:MAX_KEYWORD_TEXT], SUSPICIOUS)
     summary["autoexec_keywords"] = autoexec
     summary["suspicious_keywords"] = suspicious
     if modules:
@@ -293,7 +361,10 @@ def ole(data, summary, content, flags):
         flags.add("encrypted")
     if any(name.startswith("objectpool/") or name.endswith("ole10native") for name in names):
         flags.add("embedded_ole")
-    macro_summary(vba_modules(compound), summary, content, flags)
+    budget = Budget()
+    macro_summary(vba_modules(compound, budget), summary, content, flags)
+    if budget.exhausted:
+        flags.add("limits_reached")
 
 
 # ---- Office Open XML and other ZIPs ---------------------------------------------------------------------------
@@ -310,34 +381,44 @@ def ooxml(data, summary, content, flags):
     summary["parts"] = len(names)
     summary["encrypted_members"] = sum(1 for member in members if member.flag_bits & 0x1)
 
+    left = [MAX_ZIP_TOTAL]
+
     def read(member):
         if member.file_size > MAX_ZIP_PART or member.flag_bits & 0x1:
             return None
+        if member.file_size > left[0]:
+            flags.add("limits_reached")
+            return None
+        left[0] -= member.file_size
         try:
             return archive.read(member)
-        except (zipfile.BadZipFile, RuntimeError, ValueError, OSError, NotImplementedError):
+        except (zipfile.BadZipFile, RuntimeError, ValueError, OSError, NotImplementedError, zlib.error, EOFError):
             return None
 
-    links, dde = [], 0
+    links, external, dde = [], 0, 0
+    modules, projects, budget = [], 0, Budget()
     for member in members:
         lower = member.filename.lower()
         if lower.endswith(".rels"):
             text = (read(member) or b"").decode("utf-8", "replace")
-            for match in re.finditer(r"<Relationship\b[^>]*>", text):
+            for match in re.finditer(r"<Relationship\b[^>]{0,4096}>", text):
                 tag = match.group(0)
                 if 'TargetMode="External"' in tag:
-                    target = re.search(r'Target="([^"]*)"', tag)
+                    external += 1
                     kind = re.search(r'Type="([^"]*)"', tag)
-                    links.append({"part": member.filename, "target": target.group(1) if target else "",
-                                  "type": (kind.group(1).rsplit("/", 1)[-1] if kind else "")})
                     if kind and kind.group(1).endswith("/attachedTemplate"):
                         flags.add("remote_template")
+                    if len(links) < MAX_ITEMS:
+                        target = re.search(r'Target="([^"]*)"', tag)
+                        links.append({"part": member.filename, "target": target.group(1) if target else "",
+                                      "type": (kind.group(1).rsplit("/", 1)[-1] if kind else "")})
         elif lower.endswith("vbaproject.bin"):
             raw = read(member)
             if raw:
                 try:
-                    macro_summary(vba_modules(Compound(raw)), summary, content, flags)
-                except Malformed:
+                    vba_modules(Compound(raw), budget, modules)
+                    projects += 1
+                except (Malformed, *PARSE_ERRORS):
                     flags.add("parse_failed")
         elif lower.startswith(("word/embeddings/", "xl/embeddings/", "ppt/embeddings/")):
             flags.add("embedded_ole")
@@ -349,9 +430,13 @@ def ooxml(data, summary, content, flags):
                 "word/header") or lower.startswith("word/footer"):
             text = (read(member) or b"").decode("utf-8", "replace")
             dde += len(re.findall(r"\bDDE(?:AUTO)?\b", text, re.IGNORECASE))
-    summary["external_relationships"] = len(links)
+    if projects:
+        macro_summary(modules, summary, content, flags)
+    if budget.exhausted:
+        flags.add("limits_reached")
+    summary["external_relationships"] = external
     summary["dde_fields"] = dde
-    if links:
+    if external:
         flags.add("external_relationship")
     if dde:
         flags.add("dde_field")
@@ -360,12 +445,38 @@ def ooxml(data, summary, content, flags):
 
 # ---- PDF ------------------------------------------------------------------------------------------------------
 
+PDF_NAMES = {keyword.encode() for keyword in PDF_KEYWORDS}
+PDF_STRING = rb"((?:\\.|[^()\\]|\((?:\\.|[^()\\]){0,1024}\)){1,%d})\)"  # one level of nested parentheses
+PDF_URI = re.compile(rb"/URI\s{0,64}\(" + PDF_STRING % 2048)
+PDF_JS = re.compile(rb"/JS\s{0,64}\(" + PDF_STRING % 8192)
+PDF_LAUNCH = re.compile(rb"/Launch[^>]{0,200}?/F\s{0,64}\(" + PDF_STRING % 1024)
+
+
+def pdf_values(data, needle, pattern, flags):
+    """The literal string pattern captures at each needle, tried at no more than MAX_STARTS needles."""
+    found, pos, starts = [], 0, 0
+    while len(found) < MAX_ITEMS:
+        pos = data.find(needle, pos)
+        if pos == -1:
+            break
+        starts += 1
+        if starts > MAX_STARTS:
+            flags.add("limits_reached")
+            break
+        hit = pattern.match(data, pos)
+        pos += len(needle)
+        if hit:
+            found.append(hit.group(1).decode("latin-1"))
+    return found
+
+
 def pdf(data, summary, content, flags):
     names, obfuscated = {}, 0
     for match in re.finditer(rb"/([A-Za-z0-9#]{1,40})", data):
         raw = match.group(1)
-        name = re.sub(rb"#([0-9A-Fa-f]{2})", lambda hit: bytes([int(hit.group(1), 16)]), raw)
-        names[name] = names.get(name, 0) + 1
+        name = re.sub(rb"#([0-9A-Fa-f]{2})", lambda hit: bytes([int(hit.group(1), 16)]), raw) if b"#" in raw else raw
+        if name in PDF_NAMES:
+            names[name] = names.get(name, 0) + 1
         obfuscated += name != raw  # a name written with #xx escapes hides a keyword from plain searches
     counts = {}
     for keyword in PDF_KEYWORDS:
@@ -386,7 +497,7 @@ def pdf(data, summary, content, flags):
     if counts.get("EmbeddedFile"):
         flags.add("pdf_embedded_file")
     streams = []
-    for match in re.finditer(rb"stream\r?\n", data):
+    for match in re.finditer(rb"(?<!end)stream\r?\n", data):
         start = match.end()
         end = data.find(b"endstream", start)
         if end == -1:
@@ -396,11 +507,9 @@ def pdf(data, summary, content, flags):
         if len(streams) >= MAX_ITEMS:
             break
     summary["streams"] = streams
-    content["uris"] = [hit.decode("latin-1") for hit in re.findall(rb"/URI\s*\(([^)]{1,2048})\)", data)][:MAX_ITEMS]
-    content["javascript"] = [hit.decode("latin-1") for hit in re.findall(rb"/JS\s*\(((?:\\.|[^)\\]){1,8192})\)", data)][
-        :MAX_ITEMS]
-    content["launch"] = [hit.decode("latin-1") for hit in re.findall(rb"/Launch[^>]{0,200}/F\s*\(([^)]{1,1024})\)", data)][
-        :MAX_ITEMS]
+    content["uris"] = pdf_values(data, b"/URI", PDF_URI, flags)
+    content["javascript"] = pdf_values(data, b"/JS", PDF_JS, flags)
+    content["launch"] = pdf_values(data, b"/Launch", PDF_LAUNCH, flags)
 
 
 # ---- RTF ------------------------------------------------------------------------------------------------------
@@ -531,14 +640,17 @@ def triage(data):
     if kind in handlers:
         try:
             handlers[kind](data, summary, content, flags)
-        except (Malformed, struct.error, IndexError, ValueError, MemoryError):
+        except TooLarge:
+            flags.update(("parse_failed", "limits_reached"))
+        except (Malformed, *PARSE_ERRORS):
             flags.add("parse_failed")
     summary["flags"] = sorted(flags)
     return summary, content
 
 
 PARTS = ("macros", "links", "pdf", "rtf", "shortcut")
-VIEW_CHARS = 6000  # characters of one part per document_view call: the excerpt budget holds them as JSON
+VIEW_CHARS = 6000  # characters of one part per document_view call at most
+VIEW_BYTES = 7900  # their cost escaped as JSON: the 8192-byte excerpt holds them and the window's own fields
 
 
 def part_text(content, part):
@@ -562,6 +674,13 @@ def part_text(content, part):
 
 def view(content, part, skip):
     text = part_text(content, part)
-    window = text[skip:skip + VIEW_CHARS]
+    end, cost = skip, 0
+    while end < len(text) and end - skip < VIEW_CHARS:
+        size = len(json.dumps(text[end], ensure_ascii=True)) - 2
+        if cost + size > VIEW_BYTES:
+            break
+        cost += size
+        end += 1
+    window = text[skip:end]
     return {"part": part, "skip": skip, "returned": len(window), "total": len(text)}, {"part": part, "skip": skip,
                                                                                          "text": window}

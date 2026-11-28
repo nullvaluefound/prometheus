@@ -1,12 +1,14 @@
 import glob
 import io
+import json
 import os
 import struct
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
-from re_harness import forge_api, investigation, packages, policy, projection, worker
+from re_harness import forge_api, investigation, packages, policy, projection, runtime, worker
 from tests import forge_support, test_investigation as base, test_worker
 
 DIGEST, ask = base.DIGEST, base.ask
@@ -52,6 +54,23 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(summary["kind"], "dotnet")
         self.assertGreater(summary["dotnet"]["tables"]["method_def"], 0)
         projection.package_summary(summary)
+
+    def test_hostile_structures_are_a_flag_not_an_error(self):
+        clean = apk()
+        broken = bytearray(clean)
+        start = broken.find(b"classes.dex") + len("classes.dex")
+        broken[start:start + 4] = b"\xff" * 4
+        self.assertEqual(packages.package(bytes(broken))["kind"], "apk")
+        # A metadata root with an oversized version, or cut short, reads as unparsed .NET, never a crash.
+        root = bytearray(b"BSJB" + b"\x00" * 8 + struct.pack("<I", 0xFFFFFFF0) + b"\x00" * 16)
+        self.assertEqual(packages.metadata(bytes(root), 0, 0), {"parsed": False})
+        root = b"BSJB" + b"\x00" * 8 + struct.pack("<I", 4) + b"v4.0" + b"\x00\x00" + struct.pack("<H", 3)
+        with self.assertRaises(struct.error):
+            packages.metadata(root, 0, 0)
+        with mock.patch.object(packages, "archive", side_effect=zipfile.BadZipFile("x")):
+            failed = packages.package(clean)
+        self.assertEqual(failed, {"kind": "zip", "flags": ["parse_failed"]})
+        projection.package_summary(failed)
 
     def test_comparison(self):
         first = bytes(range(256)) * 64 + b"config=alpha" * 4
@@ -120,6 +139,13 @@ class AskApiTests(forge_support.ForgeServer, unittest.TestCase):
         self.assertEqual((status, row["state"], row["answered_by"]), (200, "answered", "analyst"))
         self.assertEqual(self.api("POST", "cases/review/asks/A1", {"dismiss": True})[1]["error"], "ask_closed")
         self.assertEqual(self.api("POST", "cases/review/asks/Z9", {"dismiss": True})[0], 404)
+        investigation.update(self.state, "review", lambda data: data["asks"].append(
+            {**data["asks"][0], "id": "A2", "state": "open", "answer": None, "answered_by": None,
+             "answered_utc": None}))
+        scope = runtime.case_path(self.state, "review") / "scope.json"
+        scope.write_text(json.dumps({**json.loads(scope.read_text()), "closed": True,
+                                     "closed_utc": "2026-11-28T10:00:00+00:00"}))
+        self.assertEqual(self.api("POST", "cases/review/asks/A2", {"answer": "Too late."})[1]["error"], "case_closed")
 
 
 if __name__ == "__main__":

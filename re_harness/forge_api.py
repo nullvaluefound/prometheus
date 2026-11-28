@@ -1524,6 +1524,7 @@ class Api:
         """Answer a case model's question with {answer}, or dismiss it with {dismiss: true}."""
         case_id, ask_id = args
         folder, record = require_case(self.app, case_id)
+        require_open(record)
         require_id(ask_id, investigation.ASK_ID, "unknown_ask")
         body = self.body(handler)
         answer, dismiss = body.get("answer"), body.get("dismiss")

@@ -358,9 +358,10 @@ class Context:
     def cited(self, evidence_ids):
         """Check cited evidence and return the grants it was released under (review.source_of gives provenance).
 
-        Evidence that carries an excerpt counts only while every grant it was released under is active for this
-        session's audience. Otherwise a model without the grant could test guesses about the excerpt against the
-        reference check.
+        Evidence that carries grants counts only while every one of them is active for this session's audience:
+        an excerpt's grants, or those a session held when it wrote free text into a call. Otherwise a model without
+        the grant could test guesses against the reference or indicator check, and what it records would lose the
+        grants. Returns those grants, so the record is stamped with them.
         """
         grants = set()
         for evidence_id in evidence_ids:
@@ -368,11 +369,12 @@ class Context:
                 entry = evidence.load(self.case_folder, evidence_id)
             except evidence.EvidenceError as error:
                 raise InvestigationError("unknown_evidence") from error
-            if entry.get("excerpt"):
-                released = entry.get("grants") if isinstance(entry.get("grants"), list) else []
-                if not released or not all(isinstance(grant, str) and grant in self.active for grant in released):
-                    raise InvestigationError("evidence_not_granted")
-                grants.update(released)
+            released = entry.get("grants") if isinstance(entry.get("grants"), list) else []
+            if entry.get("excerpt") and not released:
+                raise InvestigationError("evidence_not_granted")
+            if not all(isinstance(grant, str) and grant in self.active for grant in released):
+                raise InvestigationError("evidence_not_granted")
+            grants.update(released)
         return grants
 
     def require_admitted(self, digests):
@@ -399,11 +401,12 @@ def apply(name, values, context):
     if name == "lead_detail":
         return lead_detail(load(state, case_id), values["lead"], context.active, taint), {}, taint
     if name == "search_evidence":
-        return search_evidence(context, values), {}, taint
+        return search_evidence(context, values, taint), {}, taint
     if name == "coverage":
         return coverage(context, values.get("artifact"), load(state, case_id)), {}, taint
     if name == "record_ioc":
-        return record_ioc(context, values), {}, taint
+        reply = record_ioc(context, values)
+        return reply, {"ioc": reply["ioc"]}, taint
     if name == "ask_operator":
         if values.get("artifact"):
             context.require_admitted([values["artifact"]])
@@ -802,7 +805,7 @@ def mentions(entry, address):
     return re.search(re.escape(address) + r"(?![0-9a-f])", text) is not None
 
 
-def search_evidence(context, values):
+def search_evidence(context, values, taint):
     rows = []
     for entry in entries(context.case_folder):
         arguments = entry.get("arguments") if isinstance(entry.get("arguments"), dict) else {}
@@ -828,8 +831,17 @@ def search_evidence(context, values):
     page = rows[values["offset"]:values["offset"] + limit]
     result = []
     for row, entry in page:
+        grants = entry.get("grants") if isinstance(entry.get("grants"), list) else []
+        cleared = all(grant in context.active for grant in grants)
         if values["include_reply"] and not entry.get("excerpt"):
-            row["reply"] = entry.get("reply")
+            if cleared:
+                # The reply can echo free text the call carried (rule names, hash values): it taints the reader.
+                row["reply"] = entry.get("reply")
+                taint.update(grants)
+            else:
+                row["reply_withheld"] = True
+        elif cleared and policy.FREE_FORM & set(entry.get("arguments") or {}):
+            taint.update(grants)
         result.append(row)
     return {"rows": result, "total": len(rows), "has_more": values["offset"] + len(page) < len(rows),
             "note": "Cite these ids. An entry with an excerpt is shown again only by calling its tool under a grant."}
