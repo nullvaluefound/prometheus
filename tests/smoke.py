@@ -17,7 +17,7 @@ import uuid
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-from re_harness import accounts, case, cli, forge, local_model, policy, runtime, server
+from re_harness import accounts, case, catalog, cli, forge, local_model, policy, runtime, server
 
 
 def check_mcp(state, case_id, digest):
@@ -163,6 +163,18 @@ def check_close(state, case_id, digest, broker):
     print("Verified an irreversible close that keeps verify and refuses changes.")
 
 
+def check_catalog(baseline):
+    code, raw = runtime.worker(baseline, ["catalog"], timeout=300, cap=2 * 1024 * 1024)
+    assert code == 0, code
+    providers = catalog.validate(json.loads(raw))
+    for key, entry in catalog.PROVIDERS.items():
+        if "mcp" in entry or "cli" in entry:
+            assert providers[key]["status"] == "listed", (key, providers[key])
+            offered = {tool["name"] for tool in providers[key]["tools"]}
+            assert {value.split()[0] for value in entry["tools"].values() if value} <= offered, (key, offered)
+    print("Verified the image lists every MCP server's and CLI's own tools offline.")
+
+
 def execute(model=None, port=11434):
     baseline = runtime.load_baseline(runtime.STATE)
     case_id = "smoke-" + uuid.uuid4().hex[:12]
@@ -173,6 +185,7 @@ def execute(model=None, port=11434):
         try:
             probe = json.loads(cli.call_worker(baseline, ["blank"]))
             assert probe["blank"] and probe["offline"]
+            check_catalog(baseline)
             with patch.object(cli, "STATE", state):
                 cli.init_case(argparse.Namespace(case=case_id, title="Benign verification fixture"))
             _, record = runtime.load_case(state, case_id)
