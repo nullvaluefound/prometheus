@@ -235,6 +235,21 @@ interface EvidenceEntry {        // the exact reply the broker released, under i
 - `POST api/cases/{id}/chat` with `{ message }` (1–6000 chars) returns `202 {task}` (kind `chat`). The model runs through the broker with the case's role and tool allowlist. Tool calls and intercepted calls appear as `role: "tool"` messages. Earlier assistant text is replayed to the model only while every grant in its `grants` is active for the model's audience; otherwise the model sees a withheld placeholder (docs/SAFETY.md). A call refused for want of an excerpt grant files a `GrantRequest` and its tool row carries `request`. A turn that reaches the turn cap ends with a tool-free `wrapup` answer. Requires `settings.model`. It returns 409 if the model is cloud and `allow_cloud` is false.
 - `DELETE api/cases/{id}/chat` clears the conversation and returns `{ cleared: true }`.
 
+### Assistant
+The Forge assistant is one conversation per signed-in operator (docs/ASSISTANT.md).
+- `GET api/assistant` returns `{ settings: { model, allow_cloud }, messages: AssistantMessage[], busy: boolean }`. Messages are the operator's own: `user`, `assistant` (stamped with `audience` and `grants` like case chat), `tool` rows with `tool`, `decision` (`completed`, `refused` or `intercepted`), optional `case` and `reason`, and `action` cards.
+- An `action` card is `{ id, role: "action", action, label, case, cases, params, preview, why, state: "proposed" | "running" | "confirmed" | "dismissed" | "failed", model, audience, grants, result, error, task, decided_by, decided_utc, utc }`. `why` and any text in `params` were written by the model. `preview` is what Confirm will do as the Forge read it when the card was proposed (a model card's role and tools, a proposal's claim, kind, confidence and check, or the links before and after), and Confirm fails the card if the case no longer matches.
+- `PUT api/assistant/settings` with `{ model, allow_cloud }` picks the assistant's model from the registry. A cloud model needs `allow_cloud: true` (409 `cloud_not_allowed`).
+- `POST api/assistant` with `{ message }` (1–6000 chars) returns `202 {task}` (kind `assistant`). It returns 409 `no_model` without a model and 409 `assistant_busy` while the operator's last turn runs.
+- `DELETE api/assistant` clears the operator's conversation and its open cards and returns `{ cleared: true }`. It returns 409 `action_running` while a confirmed card is still running.
+- `POST api/assistant/actions/{id}` with `{ decision: "confirm" | "dismiss", task? }` decides one of the operator's own cards and returns the card. Confirm runs the card through its API route as the operator; a refusal from that route leaves the card `failed` with the route's message. An `admit_artifact` card needs `task`: the `ingest` task of the upload the operator made from the card, in the card's case, started after the card and used by no other card. A card a cloud model wrote fails with `cloud_not_allowed` once a case it touches stops allowing cloud models. It returns 404 `unknown_action` for another operator's card and 409 `action_already_decided` once decided.
+
+### Library
+The role files and skills, read from the Forge's checkout on every request, so an edit there shows on the next load (the Agents and Skills pages).
+- `GET api/library/{agents|skills}` returns `{ kind, root, files: LibraryEntry[] }`. An entry is `{ path, size, modified_utc, title }`, plus for an `AGENTS.md` its `role`, `use`, `tools` and loadable `skills`, and for a `SKILL.md` its `skill`, `description`, the `roles` that may load it and any `pinned` roles.
+- `GET api/library/{agents|skills}/file?path=<relative path>` returns the entry with `{ kind, root, sha256, text }`. Only regular Markdown files under `agents/` or `.agents/skills/` are served, by a path the listing holds, with no symlink on the way and at most 256 KiB; anything else returns 404 `unknown_file`.
+- `GET api/policy` also returns `skill_tool` and `assistant: { tools, actions }` for the Tools page.
+
 ### Tasks
 - `GET api/tasks?case=<id>` returns `{ tasks: Task[] }`, newest first, at most 100.
 - `GET api/tasks/{id}` returns `Task`.
@@ -251,5 +266,5 @@ interface EvidenceEntry {        // the exact reply the broker released, under i
 - `GET api/models` returns `{ models: ModelConfig[] }`.
 - `POST api/models` with `{ id, name, provider, base_url, model, api_key? }` returns `ModelConfig`.
 - `PUT api/models/{id}` takes the same body. Omitting `api_key` keeps the stored key; `""` clears it. It returns `ModelConfig`.
-- `DELETE api/models/{id}` returns `{ deleted: id }`. It returns 409 while a case still selects the model.
+- `DELETE api/models/{id}` returns `{ deleted: id }`. It returns 409 while a case or the Forge assistant still selects the model.
 - `POST api/models/{id}/test` returns `202 {task}` (kind `model_test`). The result is `{ ok: boolean, detail: string }`.

@@ -14,8 +14,8 @@ from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import (accounts, cli, events, evidence, forge, grant_requests, investigate, investigation, local_model,
-               models, policy,
+from . import (accounts, assistant, cli, events, evidence, forge, grant_requests, investigate, investigation,
+               library, local_model, models, policy,
                lessons, outcome, projection, review, runtime, server, skills, tasks)
 
 JSON_LIMIT = 64 * 1024
@@ -24,7 +24,8 @@ ROLES = tuple(local_model.ROLES)
 SETTINGS_LOCK = threading.Lock()
 CHAT_LOCK = threading.Lock()
 SCHEDULE_LOCK = threading.Lock()  # one step chain per case: the busy check and the submit happen together
-DECIDE_LOCK = threading.Lock()  # one grant per request, even when two operators approve at once
+DECIDE_LOCK = threading.Lock()
+ASSISTANT_LOCK = threading.Lock()  # an operator's busy check, user row and turn submit happen together  # one grant per request, even when two operators approve at once
 
 
 class ApiError(Exception):
@@ -335,6 +336,7 @@ class Api:
         self.state = app.state
         # A restart leaves every live investigation paused for the operator; the heartbeat re-queues running ones.
         investigate.recover(self.state, case_ids(self.state))
+        assistant.recover(self.state)
         self.supervisor = investigate.Supervisor(self.state, self.schedule_step, self.visible_ids).start()
 
     def visible_ids(self):
@@ -378,7 +380,15 @@ class Api:
         parts = [part for part in route.split("/") if part]
         params = {key: values[0] for key, values in parse_qs(query, keep_blank_values=True).items()}
         key = (method, tuple("{}" if i in self.variable_positions(parts) else p for i, p in enumerate(parts)))
-        table = {
+        action = self.routes().get(key)
+        if action is None:
+            raise ApiError(HTTPStatus.NOT_FOUND, "not_found", "No such API route.")
+        args = [parts[i] for i in self.variable_positions(parts)]
+        return action(handler, operator, args, params)
+
+    def routes(self):
+        """(method, path pattern) -> handler. A "{}" part is a variable, as variable_positions says."""
+        return {
             ("GET", ("me",)): self.me,
             ("GET", ("overview",)): self.overview,
             ("GET", ("policy",)): self.policy,
@@ -429,12 +439,14 @@ class Api:
             ("PUT", ("models", "{}")): self.update_model,
             ("DELETE", ("models", "{}")): self.delete_model,
             ("POST", ("models", "{}", "test")): self.test_model,
+            ("GET", ("assistant",)): self.assistant_state,
+            ("POST", ("assistant",)): self.send_assistant,
+            ("DELETE", ("assistant",)): self.clear_assistant,
+            ("PUT", ("assistant", "settings")): self.assistant_settings,
+            ("POST", ("assistant", "actions", "{}")): self.assistant_action,
+            ("GET", ("library", "{}")): self.library_listing,
+            ("GET", ("library", "{}", "file")): self.library_file,
         }
-        action = table.get(key)
-        if action is None:
-            raise ApiError(HTTPStatus.NOT_FOUND, "not_found", "No such API route.")
-        args = [parts[i] for i in self.variable_positions(parts)]
-        return action(handler, operator, args, params)
 
     @staticmethod
     def variable_positions(parts):
@@ -442,6 +454,10 @@ class Api:
             return ()
         if parts[0] == "lessons" and len(parts) == 3:
             return (1, 2)
+        if parts[0] == "assistant" and len(parts) == 3 and parts[1] == "actions":
+            return (2,)
+        if parts[0] == "library" and len(parts) in (2, 3):
+            return (1,)
         if parts[0] in ("cases", "models", "tasks"):
             if len(parts) >= 2:
                 if parts[0] == "cases" and len(parts) in (4, 5) and parts[2] in COLLECTIONS:
@@ -492,6 +508,11 @@ class Api:
             "skills": {role: [{"name": name, "description": text} for name, text in skills.visible(role)]
                        for role in local_model.ROLES},
             "skill_gaps": skills.gaps(self.state),
+            "skill_tool": {"name": skills.TOOL, "description": skills.TEXT},
+            "assistant": {"tools": [{"name": name, "description": text} for name, (text, _) in assistant.TOOLS.items()],
+                          "actions": [{"kind": kind, "label": label, "fields": list(required),
+                                       "optional": list(optional)}
+                                      for kind, (required, optional, label) in assistant.ACTIONS.items()]},
             "limits": {"max_tool_calls": policy.MAX_TOOL_CALLS, "max_excerpt_bytes": policy.MAX_EXCERPT,
                        "max_artifact_bytes": policy.MAX_ARTIFACT, "chat_max_turns": models.MAX_TURNS,
                        "chat_max_calls_per_turn": models.MAX_CALLS}}
@@ -1271,6 +1292,8 @@ class Api:
 
     def delete_model(self, handler, operator, args, params):
         in_use = [case for case in case_ids(self.state) if read_settings(self.state, case)["model"] == args[0]]
+        if assistant.read_settings(self.state)["model"] == args[0]:
+            in_use.insert(0, "the Forge assistant")
         if in_use:
             raise ApiError(HTTPStatus.CONFLICT, "model_in_use", "Cases still use this model: " + ", ".join(in_use[:5]))
         try:
@@ -1295,3 +1318,194 @@ class Api:
                         else "Could not reach the model endpoint."}
         return HTTPStatus.ACCEPTED, {"task": self.app.tasks.submit("model_test", None, f"Test model {args[0]}",
                                                                    operator, job)}
+
+    # -- the Forge assistant: one conversation per operator; its cards run only on the operator's confirm --
+
+    def assistant_busy(self, operator):
+        return any(task["kind"] == "assistant" and task["operator"] == operator and
+                   task["state"] in ("queued", "running") for task in self.app.tasks.listing(limit=500))
+
+    def assistant_state(self, handler, operator, args, params):
+        return HTTPStatus.OK, {"settings": assistant.read_settings(self.state),
+                               "messages": assistant.read_chat(self.state, operator),
+                               "busy": self.assistant_busy(operator)}
+
+    def assistant_settings(self, handler, operator, args, params):
+        body = self.body(handler)
+        model_id, allow_cloud = body.get("model"), body.get("allow_cloud")
+        if not isinstance(allow_cloud, bool):
+            raise bad("allow_cloud must be true or false.")
+        if model_id is not None:
+            try:
+                config = models.get(self.state, model_id)
+            except models.ModelError as error:
+                raise bad("Unknown model.") from error
+            if models.is_cloud(config) and not allow_cloud:
+                raise ApiError(HTTPStatus.CONFLICT, "cloud_not_allowed",
+                               "Allow cloud models for the assistant before selecting a cloud model.")
+        settings = assistant.write_settings(self.state, model_id, allow_cloud)
+        assistant.audit(self.state, decision="assistant_settings_changed", operator=operator,
+                        reason=f"model={model_id or 'none'} cloud={'yes' if allow_cloud else 'no'}")
+        events.bump("assistant")
+        return HTTPStatus.OK, settings
+
+    def assistant_model(self):
+        settings = assistant.read_settings(self.state)
+        if not settings["model"]:
+            raise ApiError(HTTPStatus.CONFLICT, "no_model", "Pick the assistant's model first.")
+        try:
+            config = models.get(self.state, settings["model"])
+        except models.ModelError as error:
+            raise ApiError(HTTPStatus.CONFLICT, "no_model", "The assistant's model no longer exists.") from error
+        if models.is_cloud(config) and not settings["allow_cloud"]:
+            raise ApiError(HTTPStatus.CONFLICT, "cloud_not_allowed", "The assistant does not allow cloud models.")
+        return config
+
+    def send_assistant(self, handler, operator, args, params):
+        message = self.body(handler).get("message")
+        if not isinstance(message, str) or not 1 <= len(message.strip()) <= models.MAX_PROMPT:
+            raise bad(f"Send a message of 1-{models.MAX_PROMPT} characters.")
+        config = self.assistant_model()
+        audience = "mcp" if models.is_cloud(config) else "local"
+        asked = stamp({"role": "user", "text": message, "audience": audience}, operator)
+
+        def job():
+            # Read when the turn starts: cards decided while it queued are replayed as decided.
+            history = [row for row in assistant.read_chat(self.state, operator) if row.get("id") != asked["id"]]
+            try:
+                rows = assistant.converse(self, operator, config, history, message)
+            except Exception as error:
+                assistant.append(self.state, operator, [stamp({
+                    "role": "assistant", "text": "", "model": config["model"], "audience": audience, "grants": [],
+                    "error": str(error) if isinstance(error, models.ModelError) else tasks.safe_error(error)})])
+                raise
+            assistant.append(self.state, operator, [stamp(row) for row in rows])
+            return {"messages": len(rows)}
+        with ASSISTANT_LOCK:
+            if self.assistant_busy(operator):
+                raise ApiError(HTTPStatus.CONFLICT, "assistant_busy",
+                               "The assistant is still answering the last message.")
+            assistant.append(self.state, operator, [asked])
+            task = self.app.tasks.submit("assistant", None, "Assistant chat", operator, job)
+        return HTTPStatus.ACCEPTED, {"task": task}
+
+    def clear_assistant(self, handler, operator, args, params):
+        with ASSISTANT_LOCK:
+            if self.assistant_busy(operator):
+                raise ApiError(HTTPStatus.CONFLICT, "assistant_busy", "Wait for the assistant to finish first.")
+            if any(row.get("role") == "action" and row.get("state") == "running"
+                   for row in assistant.read_chat(self.state, operator)):
+                raise ApiError(HTTPStatus.CONFLICT, "action_running", "Wait for the confirmed action to finish first.")
+            assistant.clear(self.state, operator)
+        assistant.audit(self.state, decision="assistant_cleared", operator=operator)
+        return HTTPStatus.OK, {"cleared": True}
+
+    def assistant_action(self, handler, operator, args, params):
+        """Confirm or dismiss one of this operator's action cards. Confirm runs the card's route as the operator."""
+        action_id = args[0]
+        if not policy.match(action_id, assistant.ACTION_ID):
+            raise ApiError(HTTPStatus.NOT_FOUND, "unknown_action", "No such action.")
+        body = self.body(handler)
+        decision, task_id = body.get("decision"), body.get("task")
+        if decision not in ("confirm", "dismiss"):
+            raise bad("Decide confirm or dismiss.")
+        current = assistant.find_action(self.state, operator, action_id)
+        if current is None:
+            raise ApiError(HTTPStatus.NOT_FOUND, "unknown_action", "No such action.")
+        upload = self.card_upload(current, task_id, operator) if (
+            decision == "confirm" and current["action"] == "admit_artifact") else None
+        decided = {"decided_by": operator, "decided_utc": now()}
+        target = "dismissed" if decision == "dismiss" else "running"
+        try:
+            row = assistant.change_action(self.state, operator, action_id, ("proposed",),
+                                          lambda item: item.update(state=target, **decided))
+        except KeyError as error:
+            raise ApiError(HTTPStatus.NOT_FOUND, "unknown_action", "No such action.") from error
+        except ValueError as error:
+            raise ApiError(HTTPStatus.CONFLICT, "action_already_decided", "That action was already decided.") from error
+        if decision == "dismiss":
+            self.note_action(row, operator, "assistant_action_dismissed")
+            return HTTPStatus.OK, row
+
+        def settle(**change):
+            try:
+                final = assistant.change_action(self.state, operator, action_id, ("running",),
+                                                lambda item: item.update(**change))
+            except (KeyError, ValueError):
+                final = {**row, **change}  # the card was trimmed away meanwhile; the audit still records it
+            self.note_action(final, operator, "assistant_action_" + final["state"])
+            return final
+        try:
+            if row.get("audience") == "mcp":
+                self.cloud_still_allowed(row)
+            if upload is not None:
+                result = upload
+            else:
+                method, path, payload = assistant.route(row, self.card_context(row))
+                _, result = self.dispatch(assistant.Body(payload), method, path, operator)
+        except ApiError as error:
+            return HTTPStatus.OK, settle(state="failed", error=error.message)
+        except assistant.Stale as error:
+            return HTTPStatus.OK, settle(state="failed", error=str(error))
+        except Exception:
+            try:
+                settle(state="failed", error="The Forge could not run this action.")
+            except Exception:  # keep the original error
+                pass
+            raise
+        task = result.get("task") if isinstance(result, dict) else None
+        return HTTPStatus.OK, settle(state="confirmed", result=assistant.compact(result),
+                                     task=task.get("id") if isinstance(task, dict) else None)
+
+    def card_upload(self, row, task_id, operator):
+        """An admit_artifact card is confirmed by the upload the operator made from it, through the upload route:
+        an ingest task in the card's case, by this operator, started after the card and used by no other card."""
+        task = (self.app.tasks.get(task_id) if isinstance(task_id, str) and policy.match(task_id, assistant.TASK_ID)
+                else None)
+        if (not task or task["kind"] != "ingest" or task["case"] != row["case"] or task["operator"] != operator or
+                task["state"] in ("failed", "cancelled") or task["created_utc"] < (row.get("utc") or "") or
+                any(item.get("role") == "action" and item.get("task") == task_id and item.get("id") != row["id"]
+                    for item in assistant.read_chat(self.state, operator))):
+            raise bad("Upload the file from this card first.", "unknown_task")
+        return {"task": task}
+
+    def card_context(self, row):
+        """What a card's case looks like now, for assistant.route to check the card's preview against."""
+        kind, case_id = row["action"], row.get("case")
+        if kind == "set_case_model":
+            return {"settings": read_settings(self.state, case_id)}
+        if kind == "link_cases":
+            return {"links": assistant.links(self.state, case_id)}
+        if kind in ("review_candidate", "record_candidate", "reject_candidate"):
+            return {"candidate": assistant.candidate_view(self.state, case_id, row["params"]["candidate"])}
+        return {}
+
+    def cloud_still_allowed(self, row):
+        """A card written by a cloud model runs only while every case it touches still allows cloud models."""
+        for case_id in row.get("cases") or ([row["case"]] if row.get("case") else []):
+            if (runtime.case_path(self.state, case_id) / "scope.json").exists() and \
+                    not read_settings(self.state, case_id)["allow_cloud"]:
+                raise ApiError(HTTPStatus.CONFLICT, "cloud_not_allowed",
+                               f"Case {case_id} no longer allows cloud models, so this card cannot run.")
+
+    def note_action(self, row, operator, decision):
+        event = {"decision": decision, "operator": operator, "id": row["id"], "action": row["action"]}
+        assistant.audit(self.state, **event, **({"case": row["case"]} if row.get("case") else {}))
+        folder = runtime.case_path(self.state, row["case"]) if row.get("case") else None
+        if folder is not None and (folder / "scope.json").exists():
+            forge_audit(self.app, row["case"], operator, decision=decision, action=row["action"],
+                        reason="assistant action " + row["id"][:8])
+
+    # -- the library: role files and skills, read from the checkout on every request --
+
+    def library_listing(self, handler, operator, args, params):
+        try:
+            return HTTPStatus.OK, library.listing(args[0])
+        except KeyError as error:
+            raise ApiError(HTTPStatus.NOT_FOUND, "not_found", "No such library.") from error
+
+    def library_file(self, handler, operator, args, params):
+        try:
+            return HTTPStatus.OK, library.read(args[0], params.get("path"))
+        except KeyError as error:
+            raise ApiError(HTTPStatus.NOT_FOUND, "unknown_file", "No such file in this library.") from error

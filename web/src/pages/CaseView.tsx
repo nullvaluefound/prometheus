@@ -1,9 +1,10 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, type CaseDetail, type Task, type ToolArgs } from "../api";
 import { useToast } from "../components/toast";
 import { ErrorNote, Loading, RefreshButton, StatusChip } from "../components/ui";
 import { list, txt } from "../format";
 import { errorMessage, useDocumentTitle, useResource } from "../hooks";
+import { publishCaseCounts } from "../components/Sidebar";
 import { CASE_TABS, caseHref, navigate, tasksHref, type CaseTab } from "../router";
 import { ArtifactsTab } from "./case/ArtifactsTab";
 import { AuditTab } from "./case/AuditTab";
@@ -49,6 +50,10 @@ export function CaseView({ id, tab }: { id: string; tab: CaseTab }) {
   const [reportTask, setReportTask] = useState<Task | null>(null);
   const [draft, setDraft] = useState("");
   const data = detail.data;
+  // The left menu shows these counts next to the case's sections.
+  useEffect(() => {
+    if (data) publishCaseCounts(id, caseCounts(data));
+  }, [id, data]);
   useDocumentTitle(txt(data?.title) || id);
 
   const runTool = useCallback(
@@ -98,13 +103,7 @@ export function CaseView({ id, tab }: { id: string; tab: CaseTab }) {
   }
 
   const context: CaseContext = { id, detail: data, inactive: inactiveReason(data), reload: detail.reload };
-  const artifacts = list(data.ledger?.artifacts);
-  const findings = list(data.ledger?.findings);
-  const counts: Partial<Record<CaseTab, number>> = {
-    artifacts: artifacts.length,
-    findings: findings.length,
-    rules: list(data.grants).length + (typeof data.pending_requests === "number" ? data.pending_requests : 0),
-  };
+  const counts = caseCounts(data);
 
   return (
     <>
@@ -128,7 +127,7 @@ export function CaseView({ id, tab }: { id: string; tab: CaseTab }) {
         </div>
       </div>
       {detail.error && <ErrorNote message={`Refresh failed: ${detail.error}`} onRetry={detail.reload} />}
-      <nav className="tabs" aria-label="Case sections">
+      <nav className="tabs case-tabs" aria-label="Case sections">
         {CASE_TABS.map((item) => (
           <a
             key={item.id}
@@ -161,4 +160,12 @@ function Crumb({ id }: { id: string }) {
       <a href="#/">Forge</a> / <a href="#/cases">Cases</a> / <span>{id}</span>
     </p>
   );
+}
+
+function caseCounts(data: CaseDetail): Partial<Record<CaseTab, number>> {
+  return {
+    artifacts: list(data.ledger?.artifacts).length,
+    findings: list(data.ledger?.findings).length,
+    rules: list(data.grants).length + (typeof data.pending_requests === "number" ? data.pending_requests : 0),
+  };
 }

@@ -16,7 +16,8 @@ export type TaskKind =
   | "report"
   | "split"
   | "review"
-  | "record_finding";
+  | "record_finding"
+  | "assistant";
 
 export const ROLES: readonly Role[] = ["intake", "native", "evidence", "review"];
 export const AUDIENCES: readonly Audience[] = ["local", "mcp"];
@@ -417,9 +418,83 @@ export interface Policy {
   state_tools?: { name: string; description: string; writes: boolean }[];
   skills?: Record<string, { name: string; description: string }[]>;
   skill_gaps?: { name: string; count: number; roles: string[]; last_utc: string }[];
+  skill_tool?: { name: string; description: string };
+  assistant?: {
+    tools: { name: string; description: string }[];
+    actions: { kind: string; label: string; fields: string[]; optional: string[] }[];
+  };
   denied: string[];
   roles: Record<string, string[]>;
   limits: PolicyLimits;
+}
+
+export type ActionState = "proposed" | "running" | "confirmed" | "dismissed" | "failed";
+
+/** A change the Forge assistant proposed. Only the operator's confirm runs it, through the API route it names. */
+export interface AssistantAction {
+  id: string;
+  role: "action";
+  action: string;
+  label?: string;
+  case: string | null;
+  params: Record<string, unknown>;
+  preview?: Record<string, unknown> | null; // what Confirm will do, as the Forge read it when the card was proposed
+  cases?: string[];
+  why: string; // model text: untrusted
+  state: ActionState;
+  model?: string;
+  audience?: Audience;
+  grants?: string[];
+  result?: Record<string, unknown> | null;
+  error?: string | null;
+  task?: string | null;
+  decided_by?: string | null;
+  decided_utc?: string | null;
+  utc: string;
+}
+
+export type AssistantMessage = (ChatMessage & { case?: string; action?: string; error?: string }) | AssistantAction;
+
+export interface AssistantSettings {
+  model: string | null;
+  allow_cloud: boolean;
+}
+
+export interface AssistantState {
+  settings: AssistantSettings;
+  messages: AssistantMessage[];
+  busy: boolean;
+}
+
+export type LibraryKind = "agents" | "skills";
+
+/** A role file or skill, read from the Forge's checkout when the listing was requested. */
+export interface LibraryEntry {
+  path: string;
+  size: number;
+  modified_utc: string;
+  title?: string | null;
+  role?: string; // agents: the folder's role
+  use?: string | null;
+  tools?: string[];
+  skills?: string[];
+  skill?: string; // skills: the folder's skill name
+  description?: string | null;
+  roles?: string[];
+  pinned?: string[];
+}
+
+export interface LibraryListing {
+  kind: LibraryKind;
+  root: string;
+  files: LibraryEntry[];
+}
+
+export interface LibraryFile extends LibraryEntry {
+  kind: LibraryKind;
+  root: string;
+  sha256: string;
+  text: string;
 }
 
 export interface ChatState {
@@ -613,6 +688,15 @@ export const api = {
   chat: (id: string, opts?: Opts) => get<ChatState>(`cases/${seg(id)}/chat`, opts),
   sendChat: (id: string, message: string) => post<TaskEnvelope>(`cases/${seg(id)}/chat`, { message }),
   clearChat: (id: string) => del<{ cleared: boolean }>(`cases/${seg(id)}/chat`),
+  library: (kind: LibraryKind, opts?: Opts) => get<LibraryListing>(`library/${kind}`, opts),
+  libraryFile: (kind: LibraryKind, path: string, opts?: Opts) =>
+    get<LibraryFile>(`library/${kind}/file?${new URLSearchParams({ path })}`, opts),
+  assistant: (opts?: Opts) => get<AssistantState>("assistant", opts),
+  sendAssistant: (message: string) => post<TaskEnvelope>("assistant", { message }),
+  clearAssistant: () => del<{ cleared: boolean }>("assistant"),
+  assistantSettings: (settings: AssistantSettings) => put<AssistantSettings>("assistant/settings", settings),
+  decideAction: (id: string, decision: "confirm" | "dismiss", task?: string) =>
+    post<AssistantAction>(`assistant/actions/${seg(id)}`, task ? { decision, task } : { decision }),
 
   tasks: (caseId: string | null, opts?: Opts) =>
     get<{ tasks: Task[] }>(caseId ? `tasks?${new URLSearchParams({ case: caseId })}` : "tasks", opts),

@@ -19,6 +19,9 @@ export type Route =
   | { name: "case"; id: string; tab: CaseTab }
   | { name: "tasks"; caseFilter: string | null }
   | { name: "models" }
+  | { name: "assistant" }
+  | { name: "library"; kind: "agents" | "skills"; path: string | null }
+  | { name: "tools" }
   | { name: "rules" }
   | { name: "notfound" };
 
@@ -30,6 +33,12 @@ export function parseHash(hash: string): Route {
   const path = pathPart === "" ? "/" : pathPart;
   const parts = path.split("/").filter(Boolean);
   if (parts.length === 0) return { name: "dashboard" };
+  if (parts[0] === "agents" || parts[0] === "skills") {
+    const file = parts.slice(1).join("/");
+    if (!file) return { name: "library", kind: parts[0], path: null };
+    return LIBRARY_PATH.test(file) ? { name: "library", kind: parts[0], path: file } : { name: "notfound" };
+  }
+  if (parts[0] === "tools" && parts.length === 1) return { name: "tools" };
   const [head, id, tab, ...rest] = parts;
   if (rest.length) return { name: "notfound" };
   if (head === "cases") {
@@ -44,8 +53,17 @@ export function parseHash(hash: string): Route {
     return { name: "tasks", caseFilter: filter && CASE_ID.test(filter) ? filter : null };
   }
   if (head === "models") return { name: "models" };
+  if (head === "assistant") return { name: "assistant" };
   if (head === "rules") return { name: "rules" };
   return { name: "notfound" };
+}
+
+// A file path inside the agents/ or .agents/skills/ library, as the Forge serves it.
+const LIBRARY_PATH = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}){0,3}$/;
+
+export function libraryHref(kind: "agents" | "skills", path: string | null = null): string | null {
+  if (path === null) return `#/${kind}`;
+  return LIBRARY_PATH.test(path) ? `#/${kind}/${path}` : null;
 }
 
 /** Links built only from validated case IDs. Anything else gets no link. */
