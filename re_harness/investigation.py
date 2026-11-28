@@ -789,8 +789,14 @@ def search_evidence(context, values):
         if values.get("address") and arguments.get("address") != values["address"] and not (
                 ok and mentions(entry, values["address"])):
             continue  # a withheld excerpt is never searched: the match itself would reveal its content
+        grants = entry.get("grants") if isinstance(entry.get("grants"), list) else []
+        cleared = all(grant in context.active for grant in grants)
+        # Free text a model wrote into the call may quote what it read under a grant: shown only to a reader who
+        # holds every grant the entry carries.
+        selector = {key: (value if cleared or key not in policy.FREE_FORM else WITHHELD)
+                    for key, value in arguments.items() if key != "artifact"}
         row = {"id": entry["id"], "tool": entry.get("tool"), "artifact": arguments.get("artifact"),
-               "selector": {key: value for key, value in arguments.items() if key != "artifact"},
+               "selector": selector,
                "excerpt": bool(entry.get("excerpt")), "usable": ok, "utc": entry.get("utc")}
         rows.append((row, entry))
     limit = min(values["limit"], 5) if values["include_reply"] else values["limit"]
