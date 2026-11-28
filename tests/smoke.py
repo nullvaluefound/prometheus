@@ -17,7 +17,7 @@ import uuid
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-from re_harness import accounts, case, cli, forge, local_model, runtime, server
+from re_harness import accounts, case, cli, forge, local_model, policy, runtime, server
 
 
 def check_mcp(state, case_id, digest):
@@ -25,15 +25,19 @@ def check_mcp(state, case_id, digest):
         {"method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
         {"method": "tools/list"},
         {"method": "tools/call", "params": {"name": "artifact_summary", "arguments": {"artifact": digest}}},
+        # The byte-level tools run inside the built image too.
+        {"method": "tools/call", "params": {"name": "artifact_structure", "arguments": {"artifact": digest}}},
+        {"method": "tools/call", "params": {"name": "carve_scan", "arguments": {"artifact": digest}}},
     ]
     lines = "\n".join(json.dumps({"jsonrpc": "2.0", "id": number, **request})
                       for number, request in enumerate(requests, 1)) + "\n"
     env = {**os.environ, "STATIC_RE_STATE_DIR": str(state)}
     child = subprocess.run([sys.executable, "-m", "re_harness.cli", "serve", case_id], cwd=runtime.ROOT,
                            input=lines, text=True, capture_output=True, env=env, timeout=195, check=True)
-    initial, tools, result = (json.loads(line)["result"] for line in child.stdout.splitlines())
-    assert initial["protocolVersion"] == "2025-11-25" and len(tools["tools"]) == 10
-    assert not result["isError"], result
+    initial, tools, *results = (json.loads(line)["result"] for line in child.stdout.splitlines())
+    assert initial["protocolVersion"] == "2025-11-25" and len(tools["tools"]) == len(policy.TOOLS)
+    for result in results:
+        assert not result["isError"], result
 
 
 def forge_request(path, method, route, headers, form=None):
