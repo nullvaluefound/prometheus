@@ -254,6 +254,33 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.events()[-1]["sha256"], OTHER)
         self.assertIn(OTHER, output)
 
+    def test_acquire_downloads_then_admits_and_keeps_the_url_out_of_the_audit(self):
+        def fake_fetch(url, dest, **kwargs):
+            dest.write_bytes(b"MZ\x00\x02")
+        with patch.object(cli, "fetch_url", side_effect=fake_fetch) as fetch, \
+                patch.object(cli, "call_worker",
+                             return_value=json.dumps({"sha256": OTHER, "size": 4}).encode()) as worker, \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            cli.acquire(parse("acquire", "fixture", "https://evilhost.example.com/stage?key=TOPSECRET",
+                              "--source", "loader second stage", "--header", "User-Agent: Mozilla/5.0"))
+        # The downloaded bytes are admitted through the ordinary ingest path, with the sanitized source label.
+        self.assertEqual(fetch.call_args.args[0], "https://evilhost.example.com/stage?key=TOPSECRET")
+        self.assertIn("--source=loader second stage", worker.call_args.args[1])
+        self.assertIn(OTHER, output.getvalue())
+        events = self.events()
+        acquired = next(event for event in events if event["decision"] == "operator_acquired")
+        self.assertEqual((acquired["host"], acquired["scheme"]), ("evilhost[.]example[.]com", "https"))
+        self.assertEqual(events[-1]["sha256"], OTHER)
+        # The exact URL, its token and header values are acquisition detail: they never reach the audit.
+        blob = json.dumps(events)
+        for secret in ("TOPSECRET", "Mozilla/5.0", "https://", "/stage"):
+            self.assertNotIn(secret, blob)
+
+    def test_acquire_rejects_a_non_http_url_before_downloading(self):
+        with patch.object(cli, "fetch_url") as fetch, self.assertRaises(runtime.RuntimeFailure):
+            cli.acquire(parse("acquire", "fixture", "file:///etc/passwd", "--source", "x"))
+        fetch.assert_not_called()
+
     def test_failing_worker_audits_a_fixed_reason(self):
         with patch.object(cli, "call_worker", side_effect=runtime.RuntimeFailure("C:\\secret\\path detail")), \
                 self.assertRaises(runtime.RuntimeFailure):

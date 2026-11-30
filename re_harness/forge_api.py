@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shutil
 import tempfile
 import threading
 import uuid
@@ -14,9 +15,15 @@ from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import (accounts, assistant, catalog, cli, events, evidence, forge, grant_requests, investigate,
+from . import (accounts, assistant, case, catalog, cli, events, evidence, forge, grant_requests, investigate,
                investigation, library, local_model, models, policy,
                lessons, outcome, projection, review, runtime, server, skills, tasks)
+
+# A freshly admitted sample's default investigation goal, seeded when none names it, so admit starts the reversing.
+AUTO_QUESTION = ("Characterize this sample: its capabilities, how it persists, its network or C2 behaviour, "
+                 "and the host indicators it leaves.")
+AUTO_OUTCOME = ("A behaviour summary naming the sample's capabilities, persistence, network or C2 endpoints and "
+                "host indicators, each cited to an artifact SHA-256 and address.")
 
 JSON_LIMIT = 64 * 1024
 CHAT_ROWS = 400
@@ -404,6 +411,7 @@ class Api:
             ("POST", ("cases", "{}", "resume")): lambda h, o, a, p: self.set_paused(h, o, a, False),
             ("PUT", ("cases", "{}", "settings")): self.put_settings,
             ("POST", ("cases", "{}", "artifacts")): self.upload,
+            ("POST", ("cases", "{}", "acquire")): self.acquire,
             ("POST", ("cases", "{}", "tools", "{}")): self.run_tool,
             ("POST", ("cases", "{}", "report")): self.report,
             ("GET", ("cases", "{}", "audit")): self.audit,
@@ -647,6 +655,8 @@ class Api:
             path.unlink(missing_ok=True)
             raise
 
+        investigate_flag = params.get("investigate", "true") != "false"
+
         def job():
             try:
                 result = run_cli(cli.operator_action, case=case_id, command="ingest", input=path, source=source,
@@ -656,9 +666,101 @@ class Api:
             digest = result.get("sha256") if isinstance(result, dict) else None
             forge_audit(self.app, case_id, operator, decision="forge_upload_ingested",
                         **({"artifact": digest} if isinstance(digest, str) else {}))
-            return {"sha256": digest, "size": result.get("size") if isinstance(result, dict) else None}
+            out = {"sha256": digest, "size": result.get("size") if isinstance(result, dict) else None}
+            if isinstance(digest, str) and investigate_flag:
+                out["investigation"] = self.autostart_investigation(case_id, operator, digest)
+            return out
         return HTTPStatus.ACCEPTED, {"task": self.app.tasks.submit("ingest", case_id, f"Ingest upload into {case_id}",
                                                                    operator, job)}
+
+    def acquire(self, handler, operator, args, params):
+        """Download a sample from a URL on the host, admit it, and (by default) start the reversing investigation.
+
+        The host-side curl is the operator egress; the sample-facing worker never reaches the network. The exact
+        URL is an acquisition detail, so the audit keeps only the defanged host and header values are never logged.
+        """
+        case_id = args[0]
+        folder, record = require_case(self.app, case_id)
+        require_open(record)
+        if record["paused"]:
+            raise ApiError(HTTPStatus.CONFLICT, "case_paused", "Resume the case before adding artifacts.")
+        body = self.body(handler)
+        url, source = body.get("url"), body.get("source", "")
+        completeness, method = body.get("completeness", "unknown"), body.get("method", "GET")
+        headers = body.get("headers", [])
+        insecure, investigate_flag = bool(body.get("insecure", False)), body.get("investigate", True) is not False
+        if not cli.valid_url(url):
+            raise bad("Provide an http or https URL to acquire.")
+        if not policy.match(source, cli.LABEL):
+            raise bad("Give a short source label without credentials or URLs.")
+        if completeness not in ("complete", "partial", "unknown"):
+            raise bad("Completeness must be complete, partial or unknown.")
+        if method not in ("GET", "POST"):
+            raise bad("Method must be GET or POST.")
+        if not isinstance(headers, list) or len(headers) > 20 or not all(cli.valid_header(h) for h in headers):
+            raise bad("Headers must be up to 20 'Name: value' strings on single lines.")
+        uploads = accounts.folder(self.state) / "uploads"
+        uploads.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+        def job():
+            workdir = Path(tempfile.mkdtemp(prefix="acquire-", dir=uploads))
+            download = workdir / "download.bin"
+            try:
+                cli.fetch_url(url, download, headers=headers, method=method, insecure=insecure)
+                forge_audit(self.app, case_id, operator, decision="forge_acquired",
+                            host=case.defang(urlsplit(url).hostname or ""), scheme=urlsplit(url).scheme.lower(),
+                            bytes=download.stat().st_size)
+                result = run_cli(cli.operator_action, case=case_id, command="ingest", input=download, source=source,
+                                 parent=None, relation=None, completeness=completeness)
+            finally:
+                shutil.rmtree(workdir, ignore_errors=True)
+            digest = result.get("sha256") if isinstance(result, dict) else None
+            forge_audit(self.app, case_id, operator, decision="forge_upload_ingested",
+                        **({"artifact": digest} if isinstance(digest, str) else {}))
+            out = {"sha256": digest, "size": result.get("size") if isinstance(result, dict) else None}
+            if isinstance(digest, str) and investigate_flag:
+                out["investigation"] = self.autostart_investigation(case_id, operator, digest)
+            return out
+        return HTTPStatus.ACCEPTED, {"task": self.app.tasks.submit("ingest", case_id, f"Acquire into {case_id}",
+                                                                   operator, job)}
+
+    def autostart_investigation(self, case_id, operator, digest):
+        """Seed a default goal for a freshly admitted sample and start a run. Best effort: it never raises, so a
+        failure here never undoes the admit. Skips cleanly when the case has no model or a run is already live."""
+        try:
+            folder, record = require_case(self.app, case_id)
+            try:
+                require_open(record)
+            except ApiError:
+                return {"started": False, "reason": "case_not_open"}
+            if record["paused"]:
+                return {"started": False, "reason": "case_paused"}
+            try:
+                self.case_model(case_id)
+            except ApiError as error:
+                forge_audit(self.app, case_id, operator, decision="investigation_not_started", reason=error.code)
+                return {"started": False, "reason": error.code}
+            try:
+                manifest = forge.case_ledger(record)["artifacts"]
+            except forge.BROWSER_ERRORS:
+                return {"started": False, "reason": "ledger_unavailable"}
+            if digest not in manifest:
+                return {"started": False, "reason": "artifact_absent"}
+            run = investigate.current(self.state, case_id)
+            if run and run["state"] not in investigate.TERMINAL:
+                return {"started": False, "reason": "investigation_active"}
+            data = investigation.load(self.state, case_id)
+            named = any(row.get("state") == "open" and digest in (row.get("artifacts") or [])
+                        for row in data["questions"])
+            if not named:
+                self.state_write(case_id, operator, "question", lambda: investigation.add_question(
+                    self.state, case_id, AUTO_QUESTION, AUTO_OUTCOME, [digest], operator))
+            started = self.run_write(lambda: investigate.start(self.state, case_id, operator, manifest))
+            self.schedule_step(case_id)
+            forge_audit(self.app, case_id, operator, decision="investigation_autostarted", run=started["id"])
+            return {"started": True, "run": started["id"]}
+        except (ApiError, investigation.InvestigationError, OSError, ValueError, KeyError):
+            return {"started": False, "reason": "error"}
 
     def run_tool(self, handler, operator, args, params):
         case_id, tool = args

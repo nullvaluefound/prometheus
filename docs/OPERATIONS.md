@@ -24,6 +24,7 @@ Keep sample files in a restricted staging directory. The harness accepts local r
 ```powershell
 python -m re_harness.cli init case-001 --title 'Suspicious installer'
 python -m re_harness.cli ingest case-001 'C:\Evidence\drop.bin' --source 'Operator handoff' --completeness complete
+python -m re_harness.cli acquire case-001 'https://host.example/path/stage.bin' --source 'Loader second stage' --header 'User-Agent: Mozilla/5.0'
 python -m re_harness.cli status case-001
 python -m re_harness.cli verify case-001
 python -m re_harness.cli triage case-001 $sha
@@ -42,7 +43,9 @@ python -m re_harness.cli inspect case-001 capa_triage $sha --full --output 'C:\R
 
 `derive` accepts `slice`, `base64`, `gzip` and `zlib`, with a file offset and input byte length. It admits the result under its own hash and records the method and parent. Compressed decoding accepts one complete stream bounded to 64 MiB of output. For a separately reviewed and recovered local file, use `ingest` with `--parent SHA256 --relation 'resource ID and method'`. Policy limits each admitted file to 128 MiB and each case to 256 unique artifacts and 4 GiB of artifact bytes. Track triage and report file growth independently of those artifact limits. A file count or format cap limits coverage, so record it in findings.
 
-Compare manifests by exact release and actual artifacts. Capture partial transfers and conditional alternatives distinctly. Carry out any live collection under the case's authorization in a separate acquisition environment. There is no network acquisition operation in this workspace.
+Compare manifests by exact release and actual artifacts. Capture partial transfers and conditional alternatives distinctly.
+
+`acquire CASE URL` downloads a sample with `curl` **on the operator host** and then admits the bytes exactly as `ingest` does: inert, never executed, under their own SHA-256, with your sanitized `--source` label. It is an operator egress and is run under the case's authorization — the sample-facing worker never reaches the network, and no model tool can trigger it. Repeat `--header 'Name: value'` for the request shape a live endpoint expects (a User-Agent, a key, a cookie); use `--method POST`, `--max-seconds` (1–600) and `--insecure` for a bad-cert endpoint as needed. The URL is an acquisition detail, not a ledger label: the audit records only the defanged host and scheme, header values are never logged, and the exact URL belongs in a finding as an indicator. Prefer a contained or anonymised egress, and keep it off the hypervisor and your workstation. `--source` and `--relation` still take plain labels without URLs or credentials; link a downloaded second stage to its loader with `--parent SHA256 --relation 'downloaded by'`.
 
 ## Capture evidence and report
 
@@ -94,6 +97,8 @@ After an interrupted operator command, establish whether its container still exi
 ## Investigations in the Forge
 
 An investigation run pursues a case's open questions with the case's chat model. Start it from the case's Investigation tab, after adding at least one open question that names an admitted artifact and a checkable outcome.
+
+Admitting a top-level sample through the Forge — an `artifacts` upload or `acquire` — starts this run for you once the case has a model: if no open question already names the new SHA-256, it seeds a default reversing goal (capabilities, persistence, network/C2 and host indicators) anchored to it, then starts the run. It is best effort and never blocks the admit: with no model the sample still lands and the run is skipped (audited `investigation_not_started`), and a run already in flight is left alone. Pass `investigate=false` (JSON body) or `?investigate=false` on the upload to admit without starting. The CLI `ingest`/`acquire` only admit the bytes; start the run from the Investigation tab.
 
 - **Steps.** A run is a sequence of short queued tasks: a review of a new proposal, one lead worker session, or one planner round. The next step is queued only while the run is running, so a paused or waiting run holds no task thread. A heartbeat re-queues a running run's step every minute if none is queued.
 - **Planner and leads.** The planner reads the case state and adds (at most four a round) or retires leads, and keeps the plan. It calls no sample tools. Each lead worker claims one lead and works it through the broker with the native or evidence role's tools, narrowed by the case's tool allowlist on the Rules tab, recording observations and proposals, and ends with a wrap-up saved on the lead.

@@ -161,11 +161,65 @@ class ForgeApiTests(ForgeServer, unittest.TestCase):
             self.assertEqual(self.api("POST", route, raw=b"MZ\x00\x01\x02", content_type="text/plain")[0], 400)
             status, accepted = self.api("POST", route, raw=b"MZ\x00\x01\x02", content_type="application/octet-stream")
             task = self.wait(accepted["task"])
-        self.assertEqual(task["result"], {"sha256": "b" * 64, "size": 5})
+        # With no model on the case, admit still succeeds and the auto-investigation is skipped, not failed.
+        self.assertEqual(task["result"], {"sha256": "b" * 64, "size": 5,
+                                          "investigation": {"started": False, "reason": "no_model"}})
         self.assertEqual(seen, {"data": b"MZ\x00\x01\x02", "source": "Mail gateway", "completeness": "partial"})
         self.assertEqual(list((self.state / "forge" / "uploads").iterdir()), [])
         self.assertEqual(self.api("POST", "cases/frozen/artifacts?source=x", raw=b"x",
                                   content_type="application/octet-stream")[1]["error"], "case_paused")
+
+    def test_acquire_downloads_on_the_host_and_keeps_the_url_out_of_the_audit(self):
+        self.assertEqual(self.api("POST", "cases/review/acquire", {"url": "file:///etc/passwd", "source": "x"})[0], 400)
+        self.assertEqual(self.api("POST", "cases/review/acquire",
+                                  {"url": "https://h.example/a", "source": "x", "headers": ["no colon"]})[0], 400)
+
+        def fetch(url, dest, **kwargs):
+            dest.write_bytes(b"MZ\x00\x01\x02")
+
+        def ingest(args):
+            print(json.dumps({"sha256": "c" * 64, "size": 5}))
+        with patch.object(forge_api.cli, "fetch_url", side_effect=fetch) as download, \
+                patch.object(forge_api.cli, "operator_action", side_effect=ingest):
+            status, accepted = self.api("POST", "cases/review/acquire",
+                                        {"url": "https://evilhost.example.com/p?token=TOPSECRET",
+                                         "source": "loader drop", "headers": ["User-Agent: Mozilla/5.0"]})
+            task = self.wait(accepted["task"])
+        self.assertEqual(download.call_args.args[0], "https://evilhost.example.com/p?token=TOPSECRET")
+        # Admitted; with no model the reversing run is skipped, not failed, and the bytes still land.
+        self.assertEqual(task["result"], {"sha256": "c" * 64, "size": 5,
+                                          "investigation": {"started": False, "reason": "no_model"}})
+        acquired = next(event for event in self.audit() if event["decision"] == "forge_acquired")
+        self.assertEqual((acquired["host"], acquired["scheme"]), ("evilhost[.]example[.]com", "https"))
+        blob = json.dumps(self.audit())
+        for secret in ("TOPSECRET", "Mozilla/5.0", "https://", "/p?"):
+            self.assertNotIn(secret, blob)
+        self.assertEqual(list((self.state / "forge" / "uploads").iterdir()), [])
+
+    def test_acquire_autostarts_the_reversing_run_once_a_model_is_set(self):
+        self.api("POST", "models", {"id": "lab", "name": "Lab", "provider": "ollama",
+                                    "base_url": "http://127.0.0.1:11434", "model": "qwen3:32b"})
+        self.api("PUT", "cases/review/settings", {"model": "lab", "allow_cloud": False, "role": "evidence",
+                                                  "tools": ["artifact_summary"]})
+
+        def fetch(url, dest, **kwargs):
+            dest.write_bytes(b"MZ\x00")
+
+        def ingest(args):
+            print(json.dumps({"sha256": self.digest, "size": 3}))
+        with patch.object(forge_api.cli, "fetch_url", side_effect=fetch), \
+                patch.object(forge_api.cli, "operator_action", side_effect=ingest), \
+                patch.object(forge, "case_ledger", return_value=ledger(self.digest)), \
+                patch.object(forge_api.investigate, "start", return_value={"id": "R1"}) as start:
+            status, accepted = self.api("POST", "cases/review/acquire",
+                                        {"url": "https://host.example/s", "source": "loader"})
+            task = self.wait(accepted["task"])
+        self.assertEqual(task["result"]["investigation"], {"started": True, "run": "R1"})
+        self.assertTrue(start.called)
+        store = json.loads((self.state / "forge" / "investigations" / "review.json").read_text())
+        seeded = [q for q in store["questions"] if self.digest in (q.get("artifacts") or [])]
+        self.assertTrue(seeded and seeded[0]["state"] == "open")
+        self.assertIn("investigation_autostarted", [event["decision"] for event in self.audit()])
 
     def test_chat_runs_the_selected_model_through_a_task(self):
         self.assertEqual(self.api("POST", "cases/review/chat", {"message": "hi"})[1]["error"], "no_model")
