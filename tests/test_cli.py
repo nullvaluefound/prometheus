@@ -6,6 +6,7 @@ import datetime as dt
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -253,6 +254,46 @@ class CliTests(unittest.TestCase):
         self.assertIn("--source=Operator handoff", worker.call_args.args[1])
         self.assertEqual(self.events()[-1]["sha256"], OTHER)
         self.assertIn(OTHER, output)
+
+    def test_acquire_streams_bytes_then_admits_and_keeps_the_url_out_of_the_audit(self):
+        with patch.object(cli, "fetch_url_bytes", return_value=b"MZ\x00\x02") as fetch, \
+                patch.object(cli, "call_worker",
+                             return_value=json.dumps({"sha256": OTHER, "size": 4}).encode()) as worker, \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            cli.acquire(parse("acquire", "fixture", "https://evilhost.example.com/stage?key=TOPSECRET",
+                              "--source", "loader second stage", "--header", "User-Agent: Mozilla/5.0"))
+        # The downloaded bytes are admitted through the ordinary ingest path, with the sanitized source label.
+        self.assertEqual(fetch.call_args.args[0], "https://evilhost.example.com/stage?key=TOPSECRET")
+        self.assertIn("--source=loader second stage", worker.call_args.args[1])
+        # The sample reaches the worker in memory, over stdin, never as a file on the operator's disk.
+        self.assertEqual(worker.call_args.kwargs["request"], b"MZ\x00\x02")
+        self.assertIn(OTHER, output.getvalue())
+        events = self.events()
+        acquired = next(event for event in events if event["decision"] == "operator_acquired")
+        self.assertEqual((acquired["host"], acquired["scheme"], acquired["bytes"]),
+                         ("evilhost[.]example[.]com", "https", 4))
+        self.assertEqual(events[-1]["sha256"], OTHER)
+        # The exact URL, its token and header values are acquisition detail: they never reach the audit.
+        blob = json.dumps(events)
+        for secret in ("TOPSECRET", "Mozilla/5.0", "https://", "/stage"):
+            self.assertNotIn(secret, blob)
+
+    def test_acquire_rejects_a_non_http_url_before_downloading(self):
+        with patch.object(cli, "fetch_url_bytes") as fetch, self.assertRaises(runtime.RuntimeFailure):
+            cli.acquire(parse("acquire", "fixture", "file:///etc/passwd", "--source", "x"))
+        fetch.assert_not_called()
+
+    def test_fetch_url_bytes_reports_only_the_curl_exit_code(self):
+        failed = subprocess.CompletedProcess(args=[], returncode=22, stdout=b"")
+        with patch("re_harness.cli.subprocess.run", return_value=failed) as run, \
+                self.assertRaises(runtime.RuntimeFailure) as caught:
+            cli.fetch_url_bytes("https://evilhost.example.com/stage", headers=["Authorization: Bearer SEKRET"])
+        # The failure names only curl's exit code; server output and the header value never surface.
+        message = str(caught.exception)
+        self.assertIn("curl exit 22", message)
+        self.assertNotIn("SEKRET", message)
+        # The bytes are captured over a pipe, never written to a file the host could scan.
+        self.assertNotIn("--output", run.call_args.args[0])
 
     def test_failing_worker_audits_a_fixed_reason(self):
         with patch.object(cli, "call_worker", side_effect=runtime.RuntimeFailure("C:\\secret\\path detail")), \

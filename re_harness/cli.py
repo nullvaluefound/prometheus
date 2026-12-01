@@ -11,9 +11,10 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from urllib.parse import urlsplit
 
 from . import accounts, decoding, evidence, local_model, policy, runtime, server
-from .case import atomic_json, hashes
+from .case import atomic_json, defang, hashes
 
 EXCERPTS = tuple(name for name in policy.TOOLS if name not in policy.METADATA_ONLY)
 STATE = runtime.STATE
@@ -84,6 +85,95 @@ def call_worker(record, args, **options):
     if status:
         raise runtime.RuntimeFailure("The offline Apprentice did not complete the operation")
     return response
+
+
+def valid_url(url):
+    """An http or https URL with a host. The scheme guard also stops the URL being read as a curl option."""
+    if not isinstance(url, str) or not re.match(r"(?i)^https?://", url):
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme.lower() in ("http", "https") and bool(parts.hostname)
+
+
+def valid_header(header):
+    """A single `Name: value` request header, no control characters. Values may be credentials; never logged."""
+    return (isinstance(header, str) and 0 < len(header) <= 4096 and "\n" not in header and "\r" not in header and
+            re.match(r"^[A-Za-z0-9-]+:", header) is not None)
+
+
+def fetch_url(url, dest, *, headers=(), method="GET", timeout=120, insecure=False):
+    """Download one URL to dest with curl, on the operator host. Static evidence: the bytes are never executed.
+
+    The sample-facing worker never reaches the network; acquisition is an operator egress by design. Server
+    output and header values can carry credentials, so failures report only curl's exit code, never its text.
+    """
+    if not valid_url(url):
+        raise runtime.RuntimeFailure("Provide an http or https URL to acquire")
+    if not all(valid_header(header) for header in headers):
+        raise runtime.RuntimeFailure("Each header must be `Name: value` on one line")
+    command = ["curl", "--silent", "--show-error", "--fail", "--location", "--max-redirs", "5",
+               "--proto", "=http,https", "--proto-redir", "=http,https", "--request", method,
+               "--max-time", str(int(timeout)), "--max-filesize", str(policy.MAX_ARTIFACT), "--output", str(dest)]
+    if insecure:
+        command.append("--insecure")
+    for header in headers:
+        command += ["--header", header]
+    command.append(url)
+    try:
+        completed = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=int(timeout) + 15)
+    except FileNotFoundError as error:
+        raise runtime.RuntimeFailure("curl is not installed on the operator host") from error
+    except subprocess.TimeoutExpired as error:
+        raise runtime.RuntimeFailure("The download exceeded its time limit") from error
+    if completed.returncode != 0:
+        raise runtime.RuntimeFailure(f"The download failed (curl exit {completed.returncode})")
+    if not dest.is_file():
+        raise runtime.RuntimeFailure("The download produced no file")
+    if dest.stat().st_size > policy.MAX_ARTIFACT:
+        raise runtime.RuntimeFailure("The download is larger than 128 MiB")
+    if dest.stat().st_size == 0:
+        raise runtime.RuntimeFailure("The download was empty")
+
+
+def fetch_url_bytes(url, *, headers=(), method="GET", timeout=120, insecure=False):
+    """Download one URL on the operator host and return the bytes, without writing them to the filesystem.
+
+    Acquisition is an operator egress by design: the sample-facing worker never reaches the network. The bytes
+    come back in memory and go straight to the worker's stdin, so a staged sample never lands on the operator's
+    disk. Host antivirus therefore cannot quarantine the file mid-admit, and nothing to reverse persists on the
+    workstation. Server output and header values can carry credentials, so failures report only curl's exit code.
+    """
+    if not valid_url(url):
+        raise runtime.RuntimeFailure("Provide an http or https URL to acquire")
+    if not all(valid_header(header) for header in headers):
+        raise runtime.RuntimeFailure("Each header must be `Name: value` on one line")
+    command = ["curl", "--silent", "--show-error", "--fail", "--location", "--max-redirs", "5",
+               "--proto", "=http,https", "--proto-redir", "=http,https", "--request", method,
+               "--max-time", str(int(timeout)), "--max-filesize", str(policy.MAX_ARTIFACT)]
+    if insecure:
+        command.append("--insecure")
+    for header in headers:
+        command += ["--header", header]
+    command.append(url)
+    try:
+        completed = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, timeout=int(timeout) + 15)
+    except FileNotFoundError as error:
+        raise runtime.RuntimeFailure("curl is not installed on the operator host") from error
+    except subprocess.TimeoutExpired as error:
+        raise runtime.RuntimeFailure("The download exceeded its time limit") from error
+    if completed.returncode != 0:
+        raise runtime.RuntimeFailure(f"The download failed (curl exit {completed.returncode})")
+    data = completed.stdout or b""
+    if not data:
+        raise runtime.RuntimeFailure("The download was empty")
+    if len(data) > policy.MAX_ARTIFACT:
+        raise runtime.RuntimeFailure("The download is larger than 128 MiB")
+    return data
 
 
 def init_case(args):
@@ -275,12 +365,20 @@ def run_operation(args, record, options):
     if args.command == "ingest":
         if not all(value is None or policy.match(value, LABEL) for value in (args.source, args.relation)):
             raise runtime.RuntimeFailure("Use short sanitized source and relation labels without credentials or URLs")
-        with args.input.open("rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > policy.MAX_ARTIFACT:
-                raise runtime.RuntimeFailure("Input must be a regular file no larger than 128 MiB")
-            response = call_worker(record, ["ingest", *operator_options(args)], source=stream, writable=True,
+        data = getattr(args, "input_bytes", None)
+        if data is not None:
+            # An acquired sample arrives in memory and streams straight to the worker, never touching the disk.
+            if not 0 < len(data) <= policy.MAX_ARTIFACT:
+                raise runtime.RuntimeFailure("Input must be no larger than 128 MiB")
+            response = call_worker(record, ["ingest", *operator_options(args)], request=data, writable=True,
                                    diagnostics=True)
+        else:
+            with args.input.open("rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > policy.MAX_ARTIFACT:
+                    raise runtime.RuntimeFailure("Input must be a regular file no larger than 128 MiB")
+                response = call_worker(record, ["ingest", *operator_options(args)], source=stream, writable=True,
+                                       diagnostics=True)
         return response, result_digest(response)
     if args.command == "derive":
         if not policy.match(args.artifact, policy.DIGEST) or not (0 <= args.offset < policy.MAX_ARTIFACT and
@@ -337,6 +435,28 @@ def operator_action(args):
             raise
         runtime.audit(folder, decision="operator_completed", **event, **outcome)
     print(response.decode("utf-8").strip())
+
+
+def acquire(args):
+    """Download a sample from a URL on the operator host, then admit the bytes like `ingest`.
+
+    The download is streamed into memory and handed straight to the worker's stdin, so the sample never lands
+    on the operator's filesystem: host antivirus cannot quarantine a staged file mid-admit, and nothing to
+    reverse persists on the workstation. The URL is an operator acquisition detail, not a ledger label: the
+    audit keeps only the defanged host, and the exact indicator belongs in a finding. The bytes are admitted
+    inert and are never executed.
+    """
+    if not valid_url(args.url):
+        raise runtime.RuntimeFailure("Provide an http or https URL to acquire")
+    folder = runtime.case_path(STATE, args.case)
+    data = fetch_url_bytes(args.url, headers=args.header, method=args.method, timeout=args.max_seconds,
+                           insecure=args.insecure)
+    runtime.audit(folder, case=args.case, decision="operator_acquired", operation="acquire",
+                  host=defang(urlsplit(args.url).hostname or ""), scheme=urlsplit(args.url).scheme.lower(),
+                  bytes=len(data))
+    args.input_bytes = data
+    args.command = "ingest"
+    operator_action(args)
 
 
 def close_case(args):
@@ -483,6 +603,18 @@ def make_parser():
     ingest.add_argument("--parent")
     ingest.add_argument("--relation", type=bounded_text(160, LABEL))
     ingest.add_argument("--completeness", choices=("complete", "partial", "unknown"), default="unknown")
+    acquire_cmd = command("acquire", acquire)
+    acquire_cmd.add_argument("url")
+    acquire_cmd.add_argument("--source", required=True, type=bounded_text(160, LABEL))
+    acquire_cmd.add_argument("--parent")
+    acquire_cmd.add_argument("--relation", type=bounded_text(160, LABEL))
+    acquire_cmd.add_argument("--completeness", choices=("complete", "partial", "unknown"), default="unknown")
+    acquire_cmd.add_argument("--header", action="append", default=[], metavar="'Name: value'",
+                             help="A request header, repeatable; a header value may carry credentials and is never logged")
+    acquire_cmd.add_argument("--method", default="GET", choices=("GET", "POST"))
+    acquire_cmd.add_argument("--max-seconds", dest="max_seconds", type=int, default=120, metavar="1..600",
+                             choices=range(1, 601))
+    acquire_cmd.add_argument("--insecure", action="store_true", help="Skip TLS verification for a bad-cert endpoint")
     derive = command("derive", operator_action)
     derive.add_argument("artifact")
     derive.add_argument("method", choices=decoding.FORMATS)
