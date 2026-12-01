@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -138,6 +137,43 @@ def fetch_url(url, dest, *, headers=(), method="GET", timeout=120, insecure=Fals
         raise runtime.RuntimeFailure("The download is larger than 128 MiB")
     if dest.stat().st_size == 0:
         raise runtime.RuntimeFailure("The download was empty")
+
+
+def fetch_url_bytes(url, *, headers=(), method="GET", timeout=120, insecure=False):
+    """Download one URL on the operator host and return the bytes, without writing them to the filesystem.
+
+    Acquisition is an operator egress by design: the sample-facing worker never reaches the network. The bytes
+    come back in memory and go straight to the worker's stdin, so a staged sample never lands on the operator's
+    disk. Host antivirus therefore cannot quarantine the file mid-admit, and nothing to reverse persists on the
+    workstation. Server output and header values can carry credentials, so failures report only curl's exit code.
+    """
+    if not valid_url(url):
+        raise runtime.RuntimeFailure("Provide an http or https URL to acquire")
+    if not all(valid_header(header) for header in headers):
+        raise runtime.RuntimeFailure("Each header must be `Name: value` on one line")
+    command = ["curl", "--silent", "--show-error", "--fail", "--location", "--max-redirs", "5",
+               "--proto", "=http,https", "--proto-redir", "=http,https", "--request", method,
+               "--max-time", str(int(timeout)), "--max-filesize", str(policy.MAX_ARTIFACT)]
+    if insecure:
+        command.append("--insecure")
+    for header in headers:
+        command += ["--header", header]
+    command.append(url)
+    try:
+        completed = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, timeout=int(timeout) + 15)
+    except FileNotFoundError as error:
+        raise runtime.RuntimeFailure("curl is not installed on the operator host") from error
+    except subprocess.TimeoutExpired as error:
+        raise runtime.RuntimeFailure("The download exceeded its time limit") from error
+    if completed.returncode != 0:
+        raise runtime.RuntimeFailure(f"The download failed (curl exit {completed.returncode})")
+    data = completed.stdout or b""
+    if not data:
+        raise runtime.RuntimeFailure("The download was empty")
+    if len(data) > policy.MAX_ARTIFACT:
+        raise runtime.RuntimeFailure("The download is larger than 128 MiB")
+    return data
 
 
 def init_case(args):
@@ -329,12 +365,20 @@ def run_operation(args, record, options):
     if args.command == "ingest":
         if not all(value is None or policy.match(value, LABEL) for value in (args.source, args.relation)):
             raise runtime.RuntimeFailure("Use short sanitized source and relation labels without credentials or URLs")
-        with args.input.open("rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > policy.MAX_ARTIFACT:
-                raise runtime.RuntimeFailure("Input must be a regular file no larger than 128 MiB")
-            response = call_worker(record, ["ingest", *operator_options(args)], source=stream, writable=True,
+        data = getattr(args, "input_bytes", None)
+        if data is not None:
+            # An acquired sample arrives in memory and streams straight to the worker, never touching the disk.
+            if not 0 < len(data) <= policy.MAX_ARTIFACT:
+                raise runtime.RuntimeFailure("Input must be no larger than 128 MiB")
+            response = call_worker(record, ["ingest", *operator_options(args)], request=data, writable=True,
                                    diagnostics=True)
+        else:
+            with args.input.open("rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > policy.MAX_ARTIFACT:
+                    raise runtime.RuntimeFailure("Input must be a regular file no larger than 128 MiB")
+                response = call_worker(record, ["ingest", *operator_options(args)], source=stream, writable=True,
+                                       diagnostics=True)
         return response, result_digest(response)
     if args.command == "derive":
         if not policy.match(args.artifact, policy.DIGEST) or not (0 <= args.offset < policy.MAX_ARTIFACT and
@@ -396,26 +440,23 @@ def operator_action(args):
 def acquire(args):
     """Download a sample from a URL on the operator host, then admit the bytes like `ingest`.
 
-    The URL is an operator acquisition detail, not a ledger label: the audit keeps only the defanged host, and
-    the exact indicator belongs in a finding. The bytes are admitted inert and are never executed.
+    The download is streamed into memory and handed straight to the worker's stdin, so the sample never lands
+    on the operator's filesystem: host antivirus cannot quarantine a staged file mid-admit, and nothing to
+    reverse persists on the workstation. The URL is an operator acquisition detail, not a ledger label: the
+    audit keeps only the defanged host, and the exact indicator belongs in a finding. The bytes are admitted
+    inert and are never executed.
     """
     if not valid_url(args.url):
         raise runtime.RuntimeFailure("Provide an http or https URL to acquire")
     folder = runtime.case_path(STATE, args.case)
-    workdir = Path(tempfile.mkdtemp(prefix="prometheus-acquire-"))
-    try:
-        os.chmod(workdir, 0o700)
-        download = workdir / "download.bin"
-        fetch_url(args.url, download, headers=args.header, method=args.method, timeout=args.max_seconds,
-                  insecure=args.insecure)
-        runtime.audit(folder, case=args.case, decision="operator_acquired", operation="acquire",
-                      host=defang(urlsplit(args.url).hostname or ""), scheme=urlsplit(args.url).scheme.lower(),
-                      bytes=download.stat().st_size)
-        args.input = download
-        args.command = "ingest"
-        operator_action(args)
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+    data = fetch_url_bytes(args.url, headers=args.header, method=args.method, timeout=args.max_seconds,
+                           insecure=args.insecure)
+    runtime.audit(folder, case=args.case, decision="operator_acquired", operation="acquire",
+                  host=defang(urlsplit(args.url).hostname or ""), scheme=urlsplit(args.url).scheme.lower(),
+                  bytes=len(data))
+    args.input_bytes = data
+    args.command = "ingest"
+    operator_action(args)
 
 
 def close_case(args):
