@@ -1,0 +1,10 @@
+[Unit]
+Description=Revert a sandbox run that passed its hold cap or lost its heartbeat
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=30
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target

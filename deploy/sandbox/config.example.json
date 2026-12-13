@@ -1,0 +1,6 @@
+{
+  "sandboxes": {
+    "example-win10": {"vmid": 9001, "bridge": "vmbr4090", "cdrom": "ide2"}
+  },
+  "limits": {"max_minutes": 15, "hold_minutes": 30, "heartbeat_seconds": 600}
+}

@@ -1,0 +1,91 @@
+<!--
+  Prometheus detonation sandbox: Sysmon configuration.
+  The sandbox runs one sample for a few minutes, then rolls back, so this config favours completeness over volume:
+  most event types log everything, and only the collector's own folders and well-known Windows noise are left out.
+  Schema 4.50 needs Sysmon 13 or later. Deleted files are archived to C:\SysmonArchive so a dropper that removes
+  itself still leaves a copy for the harvest.
+-->
+<Sysmon schemaversion="4.50">
+  <HashAlgorithms>SHA256,IMPHASH</HashAlgorithms>
+  <CheckRevocation>False</CheckRevocation>
+  <DnsLookup>False</DnsLookup>
+  <ArchiveDirectory>SysmonArchive</ArchiveDirectory>
+  <EventFiltering>
+    <RuleGroup name="process" groupRelation="or">
+      <ProcessCreate onmatch="exclude"/>
+    </RuleGroup>
+    <RuleGroup name="process_end" groupRelation="or">
+      <ProcessTerminate onmatch="exclude"/>
+    </RuleGroup>
+    <RuleGroup name="file_time" groupRelation="or">
+      <FileCreateTime onmatch="exclude">
+        <TargetFilename condition="begin with">C:\Sandbox\</TargetFilename>
+        <TargetFilename condition="begin with">C:\ProgramData\Prometheus\</TargetFilename>
+      </FileCreateTime>
+    </RuleGroup>
+    <RuleGroup name="network" groupRelation="or">
+      <NetworkConnect onmatch="exclude"/>
+    </RuleGroup>
+    <RuleGroup name="driver" groupRelation="or">
+      <DriverLoad onmatch="exclude"/>
+    </RuleGroup>
+    <RuleGroup name="image_unsigned" groupRelation="or">
+      <ImageLoad onmatch="include">
+        <Signed condition="is">false</Signed>
+      </ImageLoad>
+    </RuleGroup>
+    <RuleGroup name="remote_thread" groupRelation="or">
+      <CreateRemoteThread onmatch="exclude"/>
+    </RuleGroup>
+    <RuleGroup name="raw_read" groupRelation="or">
+      <RawAccessRead onmatch="exclude"/>
+    </RuleGroup>
+    <RuleGroup name="lsass_access" groupRelation="or">
+      <ProcessAccess onmatch="include">
+        <TargetImage condition="end with">\lsass.exe</TargetImage>
+      </ProcessAccess>
+    </RuleGroup>
+    <RuleGroup name="file_create" groupRelation="or">
+      <FileCreate onmatch="exclude">
+        <TargetFilename condition="begin with">C:\Sandbox\</TargetFilename>
+        <TargetFilename condition="begin with">C:\ProgramData\Prometheus\</TargetFilename>
+        <TargetFilename condition="begin with">C:\Windows\Prefetch\</TargetFilename>
+        <TargetFilename condition="begin with">C:\Windows\SoftwareDistribution\</TargetFilename>
+        <TargetFilename condition="end with">.etl</TargetFilename>
+      </FileCreate>
+    </RuleGroup>
+    <RuleGroup name="registry" groupRelation="or">
+      <RegistryEvent onmatch="exclude">
+        <TargetObject condition="contains">\Services\bam\State\UserSettings\</TargetObject>
+        <TargetObject condition="contains">\Microsoft\Windows\CurrentVersion\Explorer\FileExts\</TargetObject>
+        <TargetObject condition="contains">\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\</TargetObject>
+        <TargetObject condition="end with">\Microsoft\SystemCertificates\Root\ProtectedRoots</TargetObject>
+      </RegistryEvent>
+    </RuleGroup>
+    <RuleGroup name="stream_hash" groupRelation="or">
+      <FileCreateStreamHash onmatch="exclude"/>
+    </RuleGroup>
+    <RuleGroup name="pipe" groupRelation="or">
+      <PipeEvent onmatch="exclude"/>
+    </RuleGroup>
+    <RuleGroup name="wmi" groupRelation="or">
+      <WmiEvent onmatch="exclude"/>
+    </RuleGroup>
+    <RuleGroup name="dns" groupRelation="or">
+      <DnsQuery onmatch="exclude"/>
+    </RuleGroup>
+    <RuleGroup name="file_delete" groupRelation="or">
+      <FileDelete onmatch="include">
+        <TargetFilename condition="begin with">C:\Users\</TargetFilename>
+        <TargetFilename condition="begin with">C:\ProgramData\</TargetFilename>
+        <TargetFilename condition="begin with">C:\Windows\Temp\</TargetFilename>
+      </FileDelete>
+    </RuleGroup>
+    <RuleGroup name="clipboard" groupRelation="or">
+      <ClipboardChange onmatch="include"/>
+    </RuleGroup>
+    <RuleGroup name="tampering" groupRelation="or">
+      <ProcessTampering onmatch="exclude"/>
+    </RuleGroup>
+  </EventFiltering>
+</Sysmon>
