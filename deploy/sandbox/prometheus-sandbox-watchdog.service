@@ -1,0 +1,6 @@
+[Unit]
+Description=Prometheus sandbox dead-man and hold-cap check
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/prometheus-sandbox watchdog

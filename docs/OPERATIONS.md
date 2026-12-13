@@ -103,3 +103,7 @@ An investigation run pursues a case's open questions with the case's chat model.
 - **Stopping.** Pause and cancel take effect at the next broker call. Pausing the case pauses its run. Cancelling a queued step on the Tasks page pauses its run. A lead that is stopped keeps the observations it wrote. Cancelling a running investigation step from the Tasks page cancels its run.
 - **Restarts.** A Forge restart leaves every live run paused, with any interrupted lead open again. Check the run and its grants, then resume it.
 - **Reopening.** Only you reopen work, by adding or reopening a question and starting a new run.
+
+## Detonation sandbox
+
+The sandbox VM and its host controller are built and run from the Proxmox host, not from this CLI. `docs/SANDBOX.md` has the build steps, the controller protocol, the quarantine recovery and the undo. No model tool reaches the sandbox in this release.
