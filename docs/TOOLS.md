@@ -5,6 +5,7 @@
 | Python 3.10+ | Host CLI, stdio MCP, policy, audit and local Ollama protocol | Operator machine |
 | Docker Engine with Buildx | Build and run amd64 Linux workers | Windows bootstrap supports Docker Desktop and Ubuntu WSL 2 |
 | Ubuntu 24.04 base | Worker userspace and distribution dependencies | Base image pinned by registry digest |
+| Bash, GNU coreutils and file | Allowlisted static command-line inspection | Ubuntu packages in the Apprentice image |
 | OpenJDK 21 | Ghidra, PyGhidra and REA Ghidra provider | Ubuntu packages in image |
 | Ghidra 12.1.4 | Native loading, analysis and decompilation | Official release asset checked by SHA-256 |
 | LaurieWired GhidraMCP 2.0 | Headless static MCP functions, xrefs and decompilation | Release ZIP checked by SHA-256, then wheel and extension extracted |
@@ -27,6 +28,7 @@ Every successful sample-tool reply also carries `evidence_id`: the SHA-256 under
 | `artifact_summary` | None | A `derived` block with the PE entry point's virtual address (`entry_va`) and section (`entry_section`), or the ELF entry in hex (`e_entry_hex`). Format hint (`PE candidate`, `ELF`, `Mach-O`, `Mach-O universal`, `ZIP candidate`, `script` or `unknown`), length, string count and numeric header fields. PE adds machine, image base, entry RVA, overlay offset, section, import-library and certificate counts, and up to 96 sections as RVA, raw offset, raw size, virtual size, flags and entropy. ELF adds class, encoding, machine, type, entry, and program and section header counts. Thin Mach-O adds CPU type and file type. Section, import, version and string names are never included |
 | `artifact_imports` | Offset, limit | Requires a grant. Rows of PE section names with RVA, import and delay-import DLL names, and function names or ordinals with IAT slot RVA. ELF gives `DT_NEEDED` libraries and named `.dynsym` imports and exports with value. Each row carries `kind`, `index`, `library` index, `name`, `name_hex`, `name_bytes`, `ordinal` and `address`. Limitations name a missing parser, parse failure or cap |
 | `artifact_strings` | Offset, limit | File offsets and byte lengths of ASCII and UTF-16LE strings |
+| `artifact_cli` | Command (`file` by default, `wc` or `sha256sum`) | An approved MIME label, a newline count, or the verified SHA-256 of one admitted artifact |
 | `ghidra_functions` | Offset, limit | Function entry addresses |
 | `ghidra_xrefs` | Address, offset, limit | Static inbound cross-reference addresses |
 | `ghidra_decompile` | Address | Granted excerpt of a native function |

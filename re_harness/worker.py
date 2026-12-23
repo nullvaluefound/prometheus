@@ -215,6 +215,8 @@ def analyze(request, full=False):
     if name == "artifact_imports":
         # The grant releases the names themselves, validated row by row on the host.
         summary, raw = providers.artifact_imports(path, options), None
+    elif name == "artifact_cli":
+        summary, raw = providers.artifact_cli(path, options["command"], digest, size), None
     elif name in STATIC_TOOLS:
         summary, raw = static(name, path.read_bytes(), digest, options)
     elif name == "test_yara_rule":
@@ -370,6 +372,14 @@ def selftest(full):
     assert not (ROOT / "case.json").exists()
     result = {"blank": True, "offline": True, "uid": os.geteuid(), "fixture": "compiled ELF"}
     if full:
+        fixture = FIXTURE.read_bytes()
+        digest = hashlib.sha256(fixture).hexdigest()
+        cli_results = {command: providers.artifact_cli(FIXTURE, command, digest, len(fixture))
+                       for command in policy.CLI_COMMANDS}
+        assert cli_results["file"]["mime_type"] in {"application/x-pie-executable", "application/x-executable"}
+        assert cli_results["wc"] == {"newline_count": fixture.count(b"\n")}
+        assert cli_results["sha256sum"] == {"sha256": digest}
+        result["artifact_cli"] = True
         functions = providers.run("ghidra_functions", FIXTURE, {"offset": 0, "limit": 50}, diagnostics=True)
         index = providers.ghidra_index("ghidra_functions", functions, 50)
         example = next(row for row in functions["items"] if row.get("name") == "example")

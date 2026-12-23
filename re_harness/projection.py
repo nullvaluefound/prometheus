@@ -564,6 +564,21 @@ def package_summary(value):
     return result
 
 
+def artifact_cli(summary, arguments, size):
+    command = arguments["command"]
+    if command == "file":
+        label = object_fields(summary, {"mime_type"})["mime_type"]
+        if isinstance(label, str) and label in policy.CLI_MIME_TYPES:
+            return {"mime_type": label}
+    elif command == "wc":
+        return {"newline_count": number(object_fields(summary, {"newline_count"})["newline_count"], size)}
+    elif command == "sha256sum":
+        digest = object_fields(summary, {"sha256"})["sha256"]
+        if digest == arguments["artifact"]:
+            return {"sha256": digest}
+    raise invalid()
+
+
 def project(reply, name, arguments, include, rules=None):
     required = {"tool", "artifact", "artifact_bytes", "summary"}
     if name in policy.METADATA_ONLY and include:
@@ -574,11 +589,14 @@ def project(reply, name, arguments, include, rules=None):
     object_fields(reply, required)
     if reply["tool"] != name or reply["artifact"] != arguments["artifact"]:
         raise invalid()
+    size = number(reply["artifact_bytes"])
     summary = reply["summary"]
     if not isinstance(summary, dict):
         raise invalid()
     if name == "artifact_summary":
         summary = technical_summary(summary)
+    elif name == "artifact_cli":
+        summary = artifact_cli(summary, arguments, size)
     elif name == "yara_scan":
         summary = yara_page(summary, arguments["limit"], rules)
     elif name == "capa_triage":
@@ -608,8 +626,7 @@ def project(reply, name, arguments, include, rules=None):
         if summary["provider_response"] != "structured":
             raise invalid()
         summary = {"provider_response": "structured", "top_level_fields": number(summary["top_level_fields"], 10000)}
-    result = {"tool": name, "artifact": arguments["artifact"], "artifact_bytes": number(reply["artifact_bytes"]),
-              "summary": summary}
+    result = {"tool": name, "artifact": arguments["artifact"], "artifact_bytes": size, "summary": summary}
     if "evidence_excerpt" in required:
         result["evidence_excerpt"] = approved_excerpt(reply["evidence_excerpt"])
     return result

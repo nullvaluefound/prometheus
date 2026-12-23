@@ -37,6 +37,8 @@ GUIDANCE = {
                                 "learned, the open leads and what to check next.",
     "tool_call_budget_per_turn": "Too many tool calls in one turn. Make at most four calls per turn.",
     "unknown_tool": "No such tool. Use only the tools you were given.",
+    "worker_tool_unavailable": "This case's pinned Apprentice image does not provide that tool. Continue with "
+                               "the other static analysis tools.",
     "invalid_tool_call": "The call was malformed. Send a tool name and an arguments object.",
     "invalid_arguments": "Send the arguments as an object that matches the tool's schema.",
     "invalid_recipe": "A recipe is a list of up to 8 steps. Each step is {\"op\": name}, plus \"key\" (hex bytes "
