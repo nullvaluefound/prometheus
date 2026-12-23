@@ -45,6 +45,11 @@ PROVIDERS = {
         "where": "Apprentice image, Python with pefile",
         "tools": {"artifact_summary": None, "artifact_strings": None, "artifact_imports": None},
     },
+    "forge_artifact_cli": {
+        "name": "Forge: static command-line utilities", "kind": "cli", "version": "Apprentice image packages",
+        "where": "Offline Apprentice image, fixed Bash invocation with the verified artifact on stdin",
+        "tools": {"artifact_cli": "file, wc, sha256sum"},
+    },
     "forge_bytes": {
         "name": "Forge: byte analysis", "kind": "builtin", "version": "re_harness/statics.py",
         "where": "Apprentice image, Python",

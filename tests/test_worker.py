@@ -77,6 +77,21 @@ class WorkerCase(unittest.TestCase):
     def request(self, tool="artifact_summary", excerpt=False, **arguments):
         return {"tool": tool, "arguments": {"artifact": self.digest, **arguments}, "excerpt": excerpt}
 
+    @unittest.skipUnless(os.name == "posix" and all(
+        Path(path).is_file() for path in ("/bin/bash", "/usr/bin/file", "/usr/bin/wc", "/usr/bin/sha256sum",
+                                        "/usr/share/misc/magic.mgc")), "Linux Bash utilities required")
+    def test_artifact_cli_reads_only_the_verified_artifact(self):
+        fixture = b"Benign fixture\nA second line\n"
+        self.digest = self.add(fixture)
+        expected = {"file": {"mime_type": "text/plain"}, "wc": {"newline_count": 2},
+                    "sha256sum": {"sha256": self.digest}}
+        for command, summary in expected.items():
+            with self.subTest(command=command):
+                self.assertEqual(worker.analyze(self.request("artifact_cli", command=command))["summary"], summary)
+        case.artifact_path(self.root, self.digest).write_bytes(b"changed fixture")
+        with self.assertRaisesRegex(ValueError, "artifact_integrity"):
+            worker.analyze(self.request("artifact_cli", command="file"))
+
     def refused(self, error, call, *args):
         with self.assertRaises(ValueError) as caught:
             call(*args)

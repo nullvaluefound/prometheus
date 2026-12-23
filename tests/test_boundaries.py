@@ -132,6 +132,40 @@ class BrokerTests(unittest.TestCase):
             self.assertTrue(broker.call({"name": "artifact_summary", "arguments": {"artifact": DIGEST}})["isError"])
             worker.assert_not_called()
 
+    def test_artifact_cli_broker_allowlist_precedes_dispatch(self):
+        broker = server.Broker(self.state, "fixture")
+        args = {"artifact": DIGEST, "command": "wc"}
+        request = {"name": "artifact_cli", "arguments": args}
+        with patch.object(runtime, "worker") as worker:
+            old_image = broker.call(request)
+            self.assertTrue(old_image["isError"])
+            self.assertIn("worker_tool_unavailable", old_image["content"][0]["text"])
+            self.scope["verification"] = {"artifact_cli": True}
+            self.save()
+            restricted = server.Broker(self.state, "fixture", allowed_tools={"artifact_summary"})
+            self.assertIn("tool_outside_role", restricted.call(request)["content"][0]["text"])
+            for bad in ({**args, "command": "wc; echo test"}, {**args, "command": "bash"},
+                        {**args, "flags": ["--help"]}, {**args, "path": "/tmp/fixture"}):
+                with self.subTest(arguments=bad):
+                    self.assertTrue(broker.call({**request, "arguments": bad})["isError"])
+            worker.assert_not_called()
+
+    def test_artifact_cli_broker_projects_results(self):
+        self.scope["verification"] = {"artifact_cli": True}
+        self.save()
+        broker = server.Broker(self.state, "fixture")
+        args = {"artifact": DIGEST, "command": "wc"}
+        request = {"name": "artifact_cli", "arguments": args}
+        result = {"tool": "artifact_cli", "artifact": DIGEST, "artifact_bytes": 4, "summary": {"newline_count": 2}}
+        with patch.object(runtime, "worker", return_value=(0, json.dumps(result).encode("ascii"))) as worker:
+            self.assertFalse(broker.call(request)["isError"])
+            self.assertEqual(json.loads(worker.call_args.kwargs["request"]),
+                             {"tool": "artifact_cli", "arguments": args, "excerpt": False})
+            self.assertNotIn("writable", worker.call_args.kwargs)
+        for bad in ({"newline_count": 5}, {"newline_count": True}, {"newline_count": 2, "stdout": "fixture"}):
+            with self.subTest(summary=bad), self.assertRaises(ValueError):
+                projection.project({**result, "summary": bad}, "artifact_cli", args, False)
+
     def test_audience_and_revocation_during_analysis(self):
         self.grant("local")
         mcp = server.Broker(self.state, "fixture")

@@ -15,6 +15,8 @@ python -m re_harness.cli restore 'D:\RE-Backups\clean-baseline.tar' --engine wsl
 
 The optional archive is a Docker image and has an adjacent `.tar.json` SHA-256 manifest. Keep the manifest with the exact archive and restore only a trusted archive. Restore checks image identity and reruns the fixture before activating it. Case volumes and host controls require independent retention. Existing case scopes retain their original image ID. `blank` starts and removes a probe worker with no case mount. Use `init` with a new ID to open an empty case on the verified image. Every analysis call starts in an empty scratch area.
 
+To use `artifact_cli`, provision an updated Apprentice image and initialize a case on it. Include `artifact_cli` in the case model's allowed tools. The broker passes a command selector and a case artifact SHA-256. The offline Apprentice starts Bash with a fixed invocation and supplies the verified artifact on stdin. The broker releases only the approved MIME label, newline count, or matching SHA-256. A case pinned to an older image receives `worker_tool_unavailable`.
+
 If the build reports disk exhaustion, check the free space on the Windows drive containing the WSL virtual disk or Docker Desktop image. WSL's guest `df` can show free space that the host disk cannot supply. Bring the Docker engine back up and rerun bootstrap after freeing enough space. If Windows or WSL reports storage errors, check guest health before admitting evidence. [Microsoft WSL disk guidance](https://learn.microsoft.com/en-us/windows/wsl/vhd-size).
 
 ## Admit and verify evidence
@@ -42,7 +44,13 @@ python -m re_harness.cli inspect case-001 capa_triage $sha --full --output 'C:\R
 
 `derive` accepts `slice`, `base64`, `gzip` and `zlib`, with a file offset and input byte length. It admits the result under its own hash and records the method and parent. Compressed decoding accepts one complete stream bounded to 64 MiB of output. For a separately reviewed and recovered local file, use `ingest` with `--parent SHA256 --relation 'resource ID and method'`. Policy limits each admitted file to 128 MiB and each case to 256 unique artifacts and 4 GiB of artifact bytes. Track triage and report file growth independently of those artifact limits. A file count or format cap limits coverage, so record it in findings.
 
-Compare manifests by exact release and actual artifacts. Capture partial transfers and conditional alternatives distinctly. Carry out any live collection under the case's authorization in a separate acquisition environment. There is no network acquisition operation in this workspace.
+Compare manifests by exact release and actual artifacts. Capture partial transfers and conditional alternatives distinctly.
+
+For an artifact you host, run `stage` on the operator host with its expected SHA-256 and a source label. The command downloads one HTTPS response using `curl` or `wget`, verifies the digest, and admits the file through the ordinary case intake. It caps the download at 128 MiB and refuses redirects. Share the admitted SHA-256 with the agents for offline analysis.
+
+```text
+python -m re_harness.cli stage case-001 https://staging.example/fixture.bin --sha256 EXPECTED_SHA256 --client curl --source "Operator staging server"
+```
 
 ## Capture evidence and report
 

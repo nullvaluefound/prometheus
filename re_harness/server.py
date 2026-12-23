@@ -142,6 +142,10 @@ class Broker:
             if name not in self.allowed_tools:
                 raise policy.Denied("tool_outside_role")
             scope = self.current_scope()
+            if name == "artifact_cli":
+                verification = scope.get("verification")
+                if not isinstance(verification, dict) or verification.get("artifact_cli") is not True:
+                    raise policy.Denied("worker_tool_unavailable")
             include = name not in policy.METADATA_ONLY and grant_active(scope, name, arguments, self.audience)
             if name in policy.EXCERPT_ONLY and not include:
                 raise policy.Denied("operator_excerpt_grant_required")

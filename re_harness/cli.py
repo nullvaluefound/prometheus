@@ -1,7 +1,9 @@
 """Prometheus Forge operator commands for static reverse engineering."""
 
 import argparse
+from contextlib import contextmanager
 import datetime as dt
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from urllib.parse import urlsplit
 
 from . import accounts, decoding, evidence, local_model, policy, runtime, server
 from .case import atomic_json, hashes
@@ -270,12 +273,55 @@ def report_options(record):
     return opts
 
 
+@contextmanager
+def intake_source(args):
+    if args.command == "ingest":
+        with args.input.open("rb") as stream:
+            yield stream
+        return
+
+    # Only the operator CLI reaches the network. Pass the artifact to the same intake path as a local file.
+    try:
+        url = urlsplit(args.url)
+        valid = (policy.match(args.url, r"https://[!-~]{1,4096}") and url.hostname and url.username is None
+                 and "#" not in args.url and "\\" not in args.url)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise runtime.RuntimeFailure("Provide an HTTPS URL without embedded login credentials or a fragment")
+    if not policy.match(args.sha256, policy.DIGEST):
+        raise runtime.RuntimeFailure("Provide the expected lowercase SHA-256")
+    clients = {
+        "curl": ["--disable", "--silent", "--fail", "--globoff", "--proto", "=https", "--location",
+                 "--max-redirs", "0", "--max-time", "120", "--max-filesize", str(policy.MAX_ARTIFACT)],
+        "wget": ["--no-config", "--quiet", "--https-only", "--no-netrc", "--max-redirect=0",
+                 "--timeout=120", "--tries=1", "--output-document=-"],
+    }
+    if args.client not in clients:
+        raise runtime.RuntimeFailure("Choose curl or wget")
+    try:
+        code, data = runtime.capped_run([args.client, *clients[args.client], "--", args.url], subprocess.DEVNULL,
+                                        None, subprocess.DEVNULL, 125, policy.MAX_ARTIFACT)
+    except FileNotFoundError as error:
+        raise runtime.RuntimeFailure(f"Install {args.client} on the operator host") from error
+    except subprocess.TimeoutExpired as error:
+        raise runtime.RuntimeFailure("The staging download timed out") from error
+    if code != 0:
+        raise runtime.RuntimeFailure(f"The staging download failed ({args.client} exit {code})")
+    if hashlib.sha256(data).hexdigest() != args.sha256:
+        raise runtime.RuntimeFailure("Staged bytes do not match the expected SHA-256")
+    with tempfile.TemporaryFile() as stream:
+        stream.write(data)
+        stream.seek(0)
+        yield stream
+
+
 def run_operation(args, record, options):
     """Run one operator command in the worker and return its response and audited outcome."""
-    if args.command == "ingest":
+    if args.command in ("ingest", "stage"):
         if not all(value is None or policy.match(value, LABEL) for value in (args.source, args.relation)):
             raise runtime.RuntimeFailure("Use short sanitized source and relation labels without credentials or URLs")
-        with args.input.open("rb") as stream:
+        with intake_source(args) as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size > policy.MAX_ARTIFACT:
                 raise runtime.RuntimeFailure("Input must be a regular file no larger than 128 MiB")
@@ -479,10 +525,15 @@ def make_parser():
     command("init", init_case).add_argument("--title", required=True)
     ingest = command("ingest", operator_action)
     ingest.add_argument("input", type=Path)
-    ingest.add_argument("--source", required=True, type=bounded_text(160, LABEL))
-    ingest.add_argument("--parent")
-    ingest.add_argument("--relation", type=bounded_text(160, LABEL))
-    ingest.add_argument("--completeness", choices=("complete", "partial", "unknown"), default="unknown")
+    stage = command("stage", operator_action)
+    stage.add_argument("url", help="HTTPS URL of an operator-approved artifact")
+    stage.add_argument("--sha256", required=True, help="Expected lowercase SHA-256")
+    stage.add_argument("--client", choices=("curl", "wget"), default="curl")
+    for intake in (ingest, stage):
+        intake.add_argument("--source", required=True, type=bounded_text(160, LABEL))
+        intake.add_argument("--parent")
+        intake.add_argument("--relation", type=bounded_text(160, LABEL))
+        intake.add_argument("--completeness", choices=("complete", "partial", "unknown"), default="unknown")
     derive = command("derive", operator_action)
     derive.add_argument("artifact")
     derive.add_argument("method", choices=decoding.FORMATS)

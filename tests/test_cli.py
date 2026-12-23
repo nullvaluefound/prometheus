@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import datetime as dt
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -166,6 +167,47 @@ class CliTests(unittest.TestCase):
             cli.operator_action(args)
         worker.assert_not_called()
         self.assertEqual([event["decision"] for event in self.events()], ["operator_requested", "operator_failed"])
+
+    def test_stage_reuses_ingest_for_both_https_clients(self):
+        data = b"benign staging fixture"
+        digest = hashlib.sha256(data).hexdigest()
+        url = "https://staging.example/file.bin?ticket=fixture-value"
+
+        def ingest(record, command, *, source, writable, diagnostics):
+            self.assertEqual(command, ["ingest", "--source=Operator staging", "--completeness=unknown"])
+            self.assertEqual(source.read(), data)
+            self.assertTrue(writable)
+            return json.dumps({"sha256": digest}).encode("ascii")
+
+        for client in ("curl", "wget"):
+            args = parse("stage", "fixture", url, "--sha256", digest, "--source", "Operator staging",
+                         "--client", client)
+            with self.subTest(client=client), patch.object(runtime, "capped_run", return_value=(0, data)) as fetch, \
+                    patch.object(cli, "call_worker", side_effect=ingest) as worker, contextlib.redirect_stdout(io.StringIO()):
+                cli.operator_action(args)
+            worker.assert_called_once()
+            command, *_, cap = fetch.call_args.args
+            self.assertEqual(command[0], client)
+            self.assertEqual(command[-2:], ["--", url])
+            self.assertEqual(cap, policy.MAX_ARTIFACT)
+            self.assertEqual(self.events()[-1]["sha256"], digest)
+        self.assertNotIn(url, json.dumps(self.events()))
+
+    def test_stage_rejects_unsafe_inputs_and_wrong_digests(self):
+        for url in ("http://staging.example/file.bin", "https://user:password@staging.example/file.bin",
+                    "https://staging.example/file.bin#fragment"):
+            args = parse("stage", "fixture", url, "--sha256", DIGEST, "--source", "Operator staging")
+            with self.subTest(url=url), patch.object(runtime, "capped_run") as fetch, \
+                    patch.object(cli, "call_worker") as worker, self.assertRaises(runtime.RuntimeFailure):
+                cli.operator_action(args)
+            fetch.assert_not_called()
+            worker.assert_not_called()
+        args = parse("stage", "fixture", "https://staging.example/file.bin", "--sha256", DIGEST,
+                     "--source", "Operator staging")
+        with patch.object(runtime, "capped_run", return_value=(0, b"wrong bytes")), \
+                patch.object(cli, "call_worker") as worker, self.assertRaisesRegex(runtime.RuntimeFailure, "SHA-256"):
+            cli.operator_action(args)
+        worker.assert_not_called()
 
     def test_derive_bounds_are_checked_before_the_worker(self):
         for argv in ((OTHER[:-1], "base64", "0", "16"), (DIGEST, "base64", "-1", "16"),

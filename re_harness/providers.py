@@ -33,6 +33,32 @@ MAX_IMPORT_SECTIONS = 96
 MAX_IMPORT_LIBRARIES = 256
 MAX_IMPORT_FUNCTIONS = 512
 MAX_ELF_SECTIONS = 4096
+ARTIFACT_CLI = {
+    "file": ("/usr/bin/file", "--brief", "--mime-type", "--magic-file", "/usr/share/misc/magic.mgc", "-"),
+    "wc": ("/usr/bin/wc", "--lines"),
+    "sha256sum": ("/usr/bin/sha256sum",),
+}
+
+
+def artifact_cli(path, command, digest, size):
+    """Run one fixed utility with the verified artifact as input and return only approved metadata."""
+    argv = ["/bin/bash", "--noprofile", "--norc", "-c", 'exec "$@"', "forge-artifact-cli",
+            *ARTIFACT_CLI[command]]
+    with path.open("rb") as source, tempfile.TemporaryFile() as out:
+        subprocess.run(argv, stdin=source, stdout=out, stderr=subprocess.DEVNULL, env={"LC_ALL": "C"},
+                       cwd="/tmp", timeout=15, check=True, shell=False)
+        out.seek(0)
+        raw = out.read(129)
+    if len(raw) > 128:
+        raise ValueError("artifact_cli_output_too_large")
+    value = raw.decode("ascii").strip()
+    if command == "file":
+        return {"mime_type": value if value in policy.CLI_MIME_TYPES else "other"}
+    if command == "wc" and match(value, r"[0-9]{1,9}") and int(value) <= size:
+        return {"newline_count": int(value)}
+    if command == "sha256sum" and value == digest + "  -":
+        return {"sha256": digest}
+    raise ValueError("artifact_cli_output_invalid")
 
 
 def provider_object(raw):

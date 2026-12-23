@@ -11,7 +11,7 @@ NOTES = {"case_overview", "lead_detail", "add_lead", "record_observation", "upda
          "coverage", "record_ioc"}
 # Byte-level tools: structure and carving for triage; decoding, search and constants for analysis and review.
 TRIAGE_BYTES = {"artifact_structure", "carve_scan", "string_search", "crypto_constants", "document_triage",
-                "package_triage"}
+                "package_triage", "artifact_cli"}
 BYTES = TRIAGE_BYTES | {"bytes_transform", "bytes_view", "api_hash_resolve", "test_yara_rule", "document_view",
                         "artifact_compare"}
 ROLES = {

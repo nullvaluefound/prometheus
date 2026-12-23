@@ -4,7 +4,7 @@ FROM ubuntu:24.04@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451
 LABEL org.opencontainers.image.title="Prometheus Apprentice"
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates curl unzip build-essential openjdk-21-jdk-headless python3 python3-venv \
-    file binutils jq tini && rm -rf /var/lib/apt/lists/*
+    bash coreutils file binutils jq tini && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm

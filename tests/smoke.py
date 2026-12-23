@@ -28,6 +28,8 @@ def check_mcp(state, case_id, digest):
         # The byte-level tools run inside the built image too.
         {"method": "tools/call", "params": {"name": "artifact_structure", "arguments": {"artifact": digest}}},
         {"method": "tools/call", "params": {"name": "carve_scan", "arguments": {"artifact": digest}}},
+        {"method": "tools/call", "params": {"name": "artifact_cli",
+                                          "arguments": {"artifact": digest, "command": "sha256sum"}}},
     ]
     lines = "\n".join(json.dumps({"jsonrpc": "2.0", "id": number, **request})
                       for number, request in enumerate(requests, 1)) + "\n"
@@ -38,6 +40,7 @@ def check_mcp(state, case_id, digest):
     assert initial["protocolVersion"] == "2025-11-25" and len(tools["tools"]) == len(policy.TOOLS)
     for result in results:
         assert not result["isError"], result
+    assert json.loads(results[-1]["content"][0]["text"])["summary"] == {"sha256": digest}
 
 
 def forge_request(path, method, route, headers, form=None):

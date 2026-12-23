@@ -29,9 +29,20 @@ IMPORT_KINDS = frozenset({"pe_section", "pe_library", "pe_import", "pe_delay_lib
                           "elf_needed", "elf_import", "elf_export"})
 IMPORT_LIMITATIONS = frozenset({"pefile_unavailable", "pe_parse_failed", "elf_parse_failed", "unsupported_format",
                                 "sections_capped", "libraries_capped", "functions_capped", "rows_capped"})
+CLI_COMMANDS = ("file", "wc", "sha256sum")
+CLI_MIME_TYPES = frozenset({
+    "application/octet-stream", "application/x-empty", "inode/x-empty", "application/pdf",
+    "application/x-dosexec", "application/vnd.microsoft.portable-executable", "application/x-executable",
+    "application/x-pie-executable", "application/x-sharedlib", "application/x-object", "application/x-mach-binary",
+    "application/zip", "application/java-archive", "application/gzip", "application/x-7z-compressed",
+    "application/x-rar", "application/vnd.rar", "application/x-tar", "application/x-ole-storage",
+    "text/plain", "text/x-shellscript", "image/png", "image/jpeg", "other",
+})
 
 TOOLS = {
     "artifact_summary": "Verify one artifact and summarize its headers and string count.",
+    "artifact_cli": "Run an allowlisted static utility through Bash on one case artifact in the offline Apprentice. "
+                    "Choose file for a MIME label, wc for a newline count, or sha256sum to verify its digest.",
     "artifact_strings": "Page string offsets and lengths. String contents require an operator grant.",
     "ghidra_functions": "List Ghidra function entry addresses. Symbol names require an operator grant.",
     "ghidra_xrefs": "Inspect cross-references to an address in Ghidra.",
@@ -86,7 +97,7 @@ PAGED = {"artifact_strings", "ghidra_functions", "ghidra_xrefs", "yara_scan", "c
          "carve_scan", "string_search", "crypto_constants", "api_hash_resolve"}
 EXCERPT_ONLY = {"ghidra_decompile", "rea_decompile", "artifact_imports", "bytes_view", "document_view"}
 # Tools whose results are numbers, offsets and Forge labels only. No grant applies to them, and none is needed.
-METADATA_ONLY = {"artifact_summary", "artifact_structure", "bytes_transform", "carve_scan", "string_search",
+METADATA_ONLY = {"artifact_summary", "artifact_cli", "artifact_structure", "bytes_transform", "carve_scan", "string_search",
                  "crypto_constants", "api_hash_resolve", "document_triage", "artifact_compare", "package_triage"}
 MAX_TEST_RULE = 16384
 YARA_ERRORS = ("syntax_error", "undefined_identifier", "duplicate_identifier", "invalid_hex_string", "invalid_regex",
@@ -100,6 +111,7 @@ RECIPE = {"type": "array", "items": STEP, "maxItems": statics.MAX_STEPS, "defaul
 RANGE = {"start": {"type": "integer", "minimum": 0, "maximum": MAX_ARTIFACT - 1},
          "length": {"type": "integer", "minimum": 1, "maximum": statics.MAX_RANGE}}
 EXTRA = {
+    "artifact_cli": ({"command": {"type": "string", "enum": list(CLI_COMMANDS), "default": "file"}}, []),
     "bytes_transform": ({**RANGE, "recipe": RECIPE}, ["start", "length"]),
     "bytes_view": ({**RANGE, "recipe": RECIPE,
                     "skip": {"type": "integer", "minimum": 0, "maximum": statics.MAX_OUTPUT, "default": 0}},
