@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ApiError, api, type GrantRequest } from "../../api";
+import { ApiError, api, type GrantRequest, type Task } from "../../api";
 import { useToast } from "../../components/toast";
 import { Badge, ConfirmButton, Empty, ErrorNote, Loading, Panel, Time } from "../../components/ui";
 import { argText, isRecord, list, short, txt } from "../../format";
@@ -91,7 +91,17 @@ export function RequestsPanel({ ctx }: { ctx: CaseContext }) {
   );
 }
 
-export function PendingRequest({ ctx, request, onDecided }: { ctx: CaseContext; request: GrantRequest; onDecided: () => void }) {
+export function PendingRequest({
+  ctx,
+  request,
+  onDecided,
+  retryInChat = false,
+}: {
+  ctx: CaseContext;
+  request: GrantRequest;
+  onDecided: (task?: Task) => void;
+  retryInChat?: boolean;
+}) {
   const toast = useToast();
   const [minutes, setMinutes] = useState("10");
   const [note, setNote] = useState("");
@@ -108,9 +118,19 @@ export function PendingRequest({ ctx, request, onDecided }: { ctx: CaseContext; 
     }
     setBusy(true);
     try {
-      const decided = await api.decideRequest(ctx.id, request.id, decision === "approve" ? { decision, minutes: span } : { decision, note: note.trim() || undefined });
-      toast(decision === "approve" ? `Granted for ${span} min as ${short(decided.grant, 8)}. Ask the model to retry the call.` : "Request denied.", "ok");
-      onDecided();
+      const input = decision === "approve"
+        ? { decision, minutes: span, ...(retryInChat ? { retry_in_chat: true } : {}) }
+        : { decision, note: note.trim() || undefined };
+      const decided = await api.decideRequest(ctx.id, request.id, input);
+      if (decided.retry_error) {
+        toast(`Grant approved. ${decided.retry_error}`, "err");
+      } else if (decision === "approve") {
+        const next = decided.retry_task ? " The exact call is queued for retry." : "";
+        toast(`Granted for ${span} min as ${short(decided.grant, 8)}.${next}`, "ok");
+      } else {
+        toast("Request denied.", "ok");
+      }
+      onDecided(decided.retry_task);
     } catch (error) {
       toast(errorMessage(error), "err");
       if (error instanceof ApiError && error.code === "request_already_decided") {
@@ -153,7 +173,7 @@ export function PendingRequest({ ctx, request, onDecided }: { ctx: CaseContext; 
           <input type="number" inputMode="numeric" min={1} max={60} step={1} value={minutes} onChange={(event) => setMinutes(event.target.value)} disabled={disabled} />
         </label>
         <button type="button" className="btn-small" onClick={() => void decide("approve")} disabled={disabled || closed}>
-          Approve
+          {retryInChat ? "Approve and retry" : "Approve"}
         </button>
         <label className="field field-inline">
           <span>Note</span>

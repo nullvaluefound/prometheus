@@ -27,8 +27,8 @@ STAGING_COMMAND = r"(?:(?:please|can you|could you)[ \t]+)?stage[ \t]+and[ \t]+a
 STAGING_COMMAND_FIRST = re.compile(STAGING_COMMAND + r"(?:\s*:\s*|\s+)(https?://[\s\S]*)", re.IGNORECASE)
 STAGING_URL_FIRST = re.compile(r"(https?://\S+)[ \t]*\r?\n[ \t]*" + STAGING_COMMAND + r"[.!]?", re.IGNORECASE)
 SCHEDULE_LOCK = threading.Lock()  # one step chain per case: the busy check and the submit happen together
-DECIDE_LOCK = threading.Lock()
-ASSISTANT_LOCK = threading.Lock()  # an operator's busy check, user row and turn submit happen together  # one grant per request, even when two operators approve at once
+DECIDE_LOCK = threading.Lock()  # one grant per request, even when two operators approve at once
+ASSISTANT_LOCK = threading.Lock()  # an operator's busy check, user row and turn submit happen together
 
 
 class ApiError(Exception):
@@ -851,14 +851,26 @@ class Api:
             raise ApiError(HTTPStatus.NOT_FOUND, "unknown_request", "No such request.")
         body = self.body(handler)
         decision, minutes, note = body.get("decision"), body.get("minutes"), body.get("note")
+        retry = body.get("retry_in_chat", False)
         if decision not in ("approve", "deny"):
             raise bad("Decide approve or deny.")
+        if type(retry) is not bool or (retry and decision != "approve"):
+            raise bad("Chat retries require an approval.")
         if decision == "approve":
             require_open(record)
         if note is not None and (not isinstance(note, str) or len(note) > 200):
             raise bad("Keep the note to 200 characters.")
         with DECIDE_LOCK:
-            return self.decide_locked(case_id, request_id, decision, minutes, note, operator)
+            decided = self.decide_locked(case_id, request_id, decision, minutes, note, operator)
+        result = grant_requests.public(decided)
+        if retry:
+            try:
+                result["retry_task"] = self.queue_grant_retry(case_id, operator, decided)
+            except ApiError as error:
+                result["retry_error"] = error.message
+            except OSError:
+                result["retry_error"] = "Forge could not queue the chat retry."
+        return HTTPStatus.OK, result
 
     def decide_locked(self, case_id, request_id, decision, minutes, note, operator):
         try:
@@ -883,7 +895,7 @@ class Api:
                                             "approved" if decision == "approve" else "denied", operator, grant, note)
         except grant_requests.RequestError as error:
             raise request_error(error) from error
-        return HTTPStatus.OK, grant_requests.public(decided)
+        return decided
 
     # -- investigation state, evidence and proposed findings --
 
@@ -1233,6 +1245,62 @@ class Api:
             raise bad(f"Send a message of 1-{models.MAX_PROMPT} characters.")
         url = chat_staging_url(message)
         return HTTPStatus.ACCEPTED, {"task": self.queue_chat(case_id, operator, message, stage_url=url)}
+
+    def grant_retry_model(self, case_id, request):
+        config, settings = self.case_model(case_id)
+        audience = "mcp" if models.is_cloud(config) else "local"
+        if audience != request["audience"]:
+            raise ApiError(HTTPStatus.CONFLICT, "grant_audience_changed", "The current model has a different grant audience.")
+        role = settings.get("role")
+        if request["tool"] not in local_model.ROLES.get(role, ()) or request["tool"] not in (settings["tools"] or ()):
+            raise ApiError(HTTPStatus.CONFLICT, "grant_tool_disabled", "The approved tool is disabled in this case.")
+        return settings["model"], config
+
+    def queue_grant_retry(self, case_id, operator, request):
+        name, arguments, grant = request["tool"], request["arguments"], request["grant"]
+
+        def check_model():
+            try:
+                current = self.grant_retry_model(case_id, request)
+            except ApiError as error:
+                raise tasks.TaskError(error.message) from error
+            if current != (model_id, config):
+                raise tasks.TaskError("The case model changed after this retry was queued.")
+
+        def job():
+            try:
+                check_model()
+                broker = server.Broker(self.state, case_id, {name}, audience=request["audience"])
+                reply = broker.call({"name": name, "arguments": arguments}, required_grant=grant)
+            except (tasks.TaskError, runtime.RuntimeFailure) as error:
+                append_chat(self.state, case_id, [stamp({"role": "tool", "tool": name, "decision": "failed",
+                                                         "text": "The approved call could not be retried.",
+                                                         "reason": tasks.safe_error(error), "retry_for": request["id"]})])
+                raise
+            text = reply["content"][0]["text"]
+            row = {**models.tool_row(name, text, reply["isError"]), "retry_for": request["id"]}
+            append_chat(self.state, case_id, [stamp(row)])
+            if reply["isError"]:
+                raise tasks.TaskError("The approved call was blocked or failed. See its result in chat.")
+            try:
+                check_model()
+                answer = models.summarize_grant_retry(broker, config, grant=grant, history=history,
+                                                      reply_text=text, operator=operator)
+            except Exception as error:
+                message = "The approved call ran, but the model could not summarize it."
+                append_chat(self.state, case_id, [stamp({"role": "assistant", "text": "", "model": config["model"],
+                                                         "error": message})])
+                raise tasks.TaskError(message) from error
+            append_chat(self.state, case_id, [stamp(answer)])
+            return {"messages": 2, "request": request["id"]}
+
+        with CHAT_LOCK:
+            history = read_chat(self.state, case_id)
+            if not any(row.get("role") == "tool" and row.get("decision") == "intercepted" and row.get("tool") == name
+                       and row.get("request") == request["id"] for row in history):
+                raise ApiError(HTTPStatus.CONFLICT, "grant_not_in_chat", "This request is not attached to a case chat call.")
+            model_id, config = self.grant_retry_model(case_id, request)
+            return self.app.tasks.submit("chat", case_id, f"Retry {name} in {case_id}", operator, job)
 
     def queue_chat(self, case_id, operator, message, *, stage_url=None):
         _, record = require_case(self.app, case_id)

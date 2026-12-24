@@ -7,9 +7,9 @@ import re
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from re_harness import boundary, forge, grant_requests, models, runtime
+from re_harness import boundary, forge, forge_api, grant_requests, models, runtime, worker
 from re_harness.case import atomic_json
 from tests.forge_support import ForgeServer, ScriptedAdapter, write_case
 
@@ -369,6 +369,103 @@ class GrantRequestApiTests(ForgeServer, unittest.TestCase):
         row, _ = grant_requests.file(self.state, "review", "ghidra_decompile",
                                      {"artifact": self.digest, "address": address}, "mcp", "s" * 32)
         return row["id"]
+
+    def configure_bytes_chat(self):
+        self.assertEqual(self.api("POST", "models", {"id": "lab", "name": "Lab", "provider": "ollama",
+                         "base_url": "http://127.0.0.1:11434", "model": "fixture"})[0], 200)
+        self.assertEqual(self.api("PUT", "cases/review/settings", {
+            "model": "lab", "allow_cloud": False, "role": "evidence", "tools": ["bytes_view"],
+        })[0], 200)
+        return {"artifact": self.digest, "start": 4, "length": 8, "recipe": [], "skip": 0}
+
+    def bytes_reply(self, arguments):
+        data = b"test EXCERPT for the approved range"
+        summary, raw = worker.static("bytes_view", data, self.digest, arguments)
+        reply = {"tool": "bytes_view", "artifact": self.digest, "artifact_bytes": len(data),
+                 "summary": summary, "evidence_excerpt": worker.excerpt(raw)}
+        return 0, json.dumps(reply).encode("ascii")
+
+    def test_case_chat_approval_retries_exactly_once_and_summarizes_under_the_grant(self):
+        arguments = self.configure_bytes_chat()
+        with patch.dict(models.ADAPTERS, {"ollama": ScriptedAdapter}), \
+                patch.object(forge, "case_ledger", return_value={"artifacts": {self.digest: {}}}), \
+                patch.object(runtime, "worker", return_value=self.bytes_reply(arguments)) as run:
+            ScriptedAdapter.script = [("", [call("bytes_view", **arguments)]), ("Approval is needed.", [])]
+            status, submitted = self.api("POST", "cases/review/chat", {"message": "Inspect this range."})
+            self.assertEqual(status, 202)
+            self.assertEqual(self.wait(submitted["task"])["state"], "succeeded")
+            run.assert_not_called()
+            [request] = grant_requests.listing(self.state, "review")
+            route = f"cases/review/requests/{request['id']}/decide"
+            # Even a model that returns another tool call in its tool-free follow-up cannot run it.
+            ScriptedAdapter.script = [("The approved range was read.", [call("bytes_view", **arguments)])]
+            body = {"decision": "approve", "minutes": 7, "retry_in_chat": True, "start": 9, "audience": "mcp"}
+            self.assertEqual(self.api("POST", route, body, headers=self.operator)[0], 403)
+            status, approved = self.api("POST", route, body)
+            self.assertEqual(status, 200)
+            task = self.wait(approved["retry_task"])
+            self.assertEqual(task["state"], "succeeded", task)
+            self.assertEqual(self.api("POST", route, body)[0], 409)
+            run.assert_called_once()
+            self.assertEqual(json.loads(run.call_args.kwargs["request"]),
+                             {"tool": "bytes_view", "arguments": arguments, "excerpt": True})
+            adapter = ScriptedAdapter.last
+            self.assertEqual((adapter.tools, adapter.finals), ([], [True]))
+            self.assertIn("<<<UNTRUSTED_TOOL_OUTPUT nonce=", adapter.seen[-1][1])
+            chat = self.api("GET", "cases/review/chat")[1]["messages"]
+            retry, answer = chat[-2:]
+            self.assertEqual((retry["retry_for"], retry["decision"]), (request["id"], "completed"))
+            self.assertNotIn("evidence_excerpt", retry["text"])
+            self.assertEqual((answer["audience"], answer["grants"]), ("local", [approved["grant"]]))
+
+    def test_retry_requires_its_own_grant_even_when_an_identical_grant_remains(self):
+        arguments = self.configure_bytes_chat()
+        request, _ = grant_requests.file(self.state, "review", "bytes_view", arguments, "local", "s" * 32)
+        forge_api.append_chat(self.state, "review", [forge_api.stamp({
+            "role": "tool", "tool": "bytes_view", "decision": "intercepted", "request": request["id"],
+        })])
+        status, other = self.api("POST", "cases/review/grants", {
+            **arguments, "tool": "bytes_view", "audience": "local", "minutes": 10,
+        })
+        self.assertEqual(status, 200)
+
+        def revoke_during_worker(*args, **kwargs):
+            folder, scope = runtime.load_case(self.state, "review")
+            scope["grants"] = [grant for grant in scope["grants"] if grant["id"] == other["id"]]
+            atomic_json(folder / "scope.json", scope)
+            return self.bytes_reply(arguments)
+
+        with patch.object(runtime, "worker", side_effect=revoke_during_worker) as run, \
+                patch.dict(models.ADAPTERS, {"ollama": Mock()}) as adapters:
+            status, approved = self.api("POST", f"cases/review/requests/{request['id']}/decide",
+                                        {"decision": "approve", "minutes": 7, "retry_in_chat": True})
+            self.assertEqual(status, 200)
+            self.assertEqual(self.wait(approved["retry_task"])["state"], "failed")
+            run.assert_called_once()
+            adapters["ollama"].assert_not_called()
+        chat = self.api("GET", "cases/review/chat")[1]["messages"]
+        self.assertEqual(chat[-1]["reason"], "excerpt_grant_expired_or_revoked")
+
+    def test_request_from_outside_chat_can_be_approved_without_starting_a_retry(self):
+        request = self.file()
+        route = f"cases/review/requests/{request}/decide"
+        self.assertEqual(self.api("POST", route, {"decision": "deny", "retry_in_chat": True})[0], 400)
+        status, result = self.api("POST", route, {"decision": "approve", "minutes": 5, "retry_in_chat": True})
+        self.assertEqual((status, result["state"]), (200, "approved"))
+        self.assertNotIn("retry_task", result)
+        self.assertIn("not attached to a case chat call", result["retry_error"])
+
+    def test_chat_retry_can_only_use_the_granted_model_audience(self):
+        arguments = self.configure_bytes_chat()
+        request, _ = grant_requests.file(self.state, "review", "bytes_view", arguments, "mcp", "s" * 32)
+        forge_api.append_chat(self.state, "review", [forge_api.stamp({
+            "role": "tool", "tool": "bytes_view", "decision": "intercepted", "request": request["id"],
+        })])
+        route = f"cases/review/requests/{request['id']}/decide"
+        status, result = self.api("POST", route, {"decision": "approve", "minutes": 5, "retry_in_chat": True})
+        self.assertEqual((status, result["state"]), (200, "approved"))
+        self.assertNotIn("retry_task", result)
+        self.assertIn("different grant audience", result["retry_error"])
 
     def test_approving_issues_a_grant_for_exactly_the_denied_call(self):
         first, second = self.file(), self.file("0x5120")

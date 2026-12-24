@@ -39,10 +39,6 @@ def matching_grants(record, tool, arguments, audience, now=None):
             now < dt.datetime.fromisoformat(grant["expires_utc"]) and grant.get("audience") == audience]
 
 
-def grant_active(record, tool, arguments, audience, now=None):
-    return bool(matching_grants(record, tool, arguments, audience, now))
-
-
 def active_grant_ids(record, audience, now=None):
     """IDs of every unexpired grant for this audience."""
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -153,7 +149,7 @@ class Broker:
             runtime.audit(self.folder, **event, decision="completed", artifact=digest)
         return call_result({"status": "already_admitted" if already_admitted else "admitted", "artifact": digest})
 
-    def call(self, params):
+    def call(self, params, *, required_grant=None):
         ticket = uuid.uuid4().hex
         event = {"session": self.session, "ticket": ticket, "case": self.case_id, "audience": self.audience,
                  "image": self.bound["image"]}
@@ -178,7 +174,10 @@ class Broker:
                 verification = scope.get("verification")
                 if not isinstance(verification, dict) or verification.get("artifact_cli") is not True:
                     raise policy.Denied("worker_tool_unavailable")
-            include = name not in policy.METADATA_ONLY and grant_active(scope, name, arguments, self.audience)
+            grants = matching_grants(scope, name, arguments, self.audience) if name not in policy.METADATA_ONLY else []
+            include = bool(grants)
+            if required_grant is not None and required_grant not in grants:
+                raise policy.Denied("excerpt_grant_expired_or_revoked")
             if name in policy.EXCERPT_ONLY and not include:
                 raise policy.Denied("operator_excerpt_grant_required")
             request = {"tool": name, "arguments": arguments, "excerpt": include}
@@ -198,8 +197,10 @@ class Broker:
             covering = []
             if include:
                 covering = matching_grants(scope, name, arguments, self.audience)
-                if not covering:
+                if not covering or (required_grant is not None and required_grant not in covering):
                     raise policy.Denied("excerpt_grant_expired_or_revoked")
+                if required_grant is not None:
+                    covering = [required_grant]
                 self.released_grants.update(covering)
             # Excerpt-only tools release names in their rows rather than in an evidence_excerpt.
             released = "evidence_excerpt" in reply or (include and name in policy.EXCERPT_ONLY)
