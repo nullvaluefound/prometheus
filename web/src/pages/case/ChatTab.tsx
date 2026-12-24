@@ -35,6 +35,7 @@ export function ChatTab({ ctx, draft, setDraft }: { ctx: CaseContext; draft: str
 
   const messages = list<ChatMessage>(chat.data?.messages).filter(isRecord);
   const thinking = Boolean(chat.data?.busy) || taskActive;
+  const staging = taskActive && task?.title.startsWith("Stage and analyze ");
   const settings = detail.settings;
   const model = list<ModelConfig>(models.data?.models).find((item) => item.id === settings?.model);
   const cloudBlocked = Boolean(model?.cloud) && !settings?.allow_cloud;
@@ -133,13 +134,13 @@ export function ChatTab({ ctx, draft, setDraft }: { ctx: CaseContext; draft: str
                   <span />
                   <span />
                 </span>
-                {task?.state === "queued" ? "Queued behind other tasks…" : "thinking…"}
+                {task?.state === "queued" ? "Queued behind other tasks…" : staging ? "Staging and analyzing…" : "thinking…"}
               </li>
             )}
           </ol>
         )}
         <p className="sr-only" role="status">
-          {thinking ? "The model is working." : ""}
+          {staging ? "Forge is staging and analyzing the artifact." : thinking ? "The model is working." : ""}
         </p>
 
         {error && (
@@ -159,7 +160,7 @@ export function ChatTab({ ctx, draft, setDraft }: { ctx: CaseContext; draft: str
               rows={4}
               disabled={blocked}
               aria-describedby={counterId}
-              placeholder={blocked ? "" : "Ask about an artifact by its SHA-256, a function address or a capability."}
+              placeholder={blocked ? "" : "Ask about an artifact, or send Stage and analyze https://staging.example/file.bin"}
             />
           </label>
           <div className="composer-foot">

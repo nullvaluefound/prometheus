@@ -23,6 +23,9 @@ CHAT_ROWS = 400
 ROLES = tuple(local_model.ROLES)
 SETTINGS_LOCK = threading.Lock()
 CHAT_LOCK = threading.RLock()
+STAGING_COMMAND = r"(?:(?:please|can you|could you)[ \t]+)?stage[ \t]+and[ \t]+analy[sz]e(?:[ \t]+(?:this[ \t]+)?url)?"
+STAGING_COMMAND_FIRST = re.compile(STAGING_COMMAND + r"(?:\s*:\s*|\s+)(https?://[\s\S]*)", re.IGNORECASE)
+STAGING_URL_FIRST = re.compile(r"(https?://\S+)[ \t]*\r?\n[ \t]*" + STAGING_COMMAND + r"[.!]?", re.IGNORECASE)
 SCHEDULE_LOCK = threading.Lock()  # one step chain per case: the busy check and the submit happen together
 DECIDE_LOCK = threading.Lock()
 ASSISTANT_LOCK = threading.Lock()  # an operator's busy check, user row and turn submit happen together  # one grant per request, even when two operators approve at once
@@ -36,6 +39,17 @@ class ApiError(Exception):
 
 def bad(message, code="invalid_request"):
     return ApiError(HTTPStatus.BAD_REQUEST, code, message)
+
+
+def chat_staging_url(message):
+    """Read an explicit operator command in the incoming chat request."""
+    message = message.strip()
+    match = STAGING_COMMAND_FIRST.fullmatch(message) or STAGING_URL_FIRST.fullmatch(message)
+    return match[1] if match else None
+
+
+def staged_analysis_prompt(digest):
+    return f"Perform static analysis of the newly admitted artifact {digest}. Summarize the findings and cite evidence."
 
 
 def now():
@@ -661,43 +675,50 @@ class Api:
         return HTTPStatus.ACCEPTED, {"task": self.app.tasks.submit("ingest", case_id, f"Ingest upload into {case_id}",
                                                                    operator, job)}
 
+    def staging_case(self, case_id):
+        folder, record = require_case(self.app, case_id)
+        require_open(record)
+        if record["paused"]:
+            raise ApiError(HTTPStatus.CONFLICT, "case_paused", "Resume the case before adding artifacts.")
+        return folder, record
+
+    def prepare_staging(self, case_id, operator, url):
+        self.staging_case(case_id)
+        try:
+            cli.validate_stage_url(url)
+        except runtime.RuntimeFailure as error:
+            raise bad(str(error)) from error
+        forge_audit(self.app, case_id, operator, decision="forge_stage_requested")
+        return argparse.Namespace(command="stage", url=url, sha256=None, client="curl",
+                                  source="Operator HTTPS staging", completeness="unknown")
+
+    def admit_staged_url(self, case_id, operator, intake):
+        folder, _ = self.staging_case(case_id)
+        with cli.intake_source(intake, public_url=True) as stream, runtime.operator_lock(folder):
+            _, current = self.staging_case(case_id)
+            response = cli.admit_source(current, stream, intake)
+            digest = cli.result_digest(response).get("sha256")
+            if digest is None:
+                raise runtime.RuntimeFailure("Staging intake returned no artifact identity")
+            result = {"sha256": digest, "size": server.strict_json(response).get("size")}
+            forge_audit(self.app, case_id, operator, decision="forge_stage_ingested", artifact=digest)
+        return result
+
     def stage_url(self, handler, operator, args, params):
         case_id = args[0]
-        def ready():
-            folder, record = require_case(self.app, case_id)
-            require_open(record)
-            if record["paused"]:
-                raise ApiError(HTTPStatus.CONFLICT, "case_paused", "Resume the case before adding artifacts.")
-            return folder, record
-
-        folder, _ = ready()
+        self.staging_case(case_id)
         body = self.body(handler)
         if not isinstance(body, dict) or set(body) != {"url", "analyze"} or type(body["analyze"]) is not bool:
             raise bad("Send an HTTPS URL and an analyze selection.")
-        try:
-            cli.validate_stage_url(body["url"])
-        except runtime.RuntimeFailure as error:
-            raise bad(str(error)) from error
         if body["analyze"]:
             self.case_model(case_id)
-        intake = argparse.Namespace(command="stage", url=body["url"], sha256=None, client="curl",
-                                    source="Operator HTTPS staging", completeness="unknown")
-        forge_audit(self.app, case_id, operator, decision="forge_stage_requested")
+        intake = self.prepare_staging(case_id, operator, body["url"])
 
         def job():
-            ready()
-            with cli.intake_source(intake, public_url=True) as stream, runtime.operator_lock(folder):
-                _, current = ready()
-                response = cli.admit_source(current, stream, intake)
-                digest = cli.result_digest(response).get("sha256")
-                if digest is None:
-                    raise runtime.RuntimeFailure("Staging intake returned no artifact identity")
-                result = {"sha256": digest, "size": server.strict_json(response).get("size")}
-                forge_audit(self.app, case_id, operator, decision="forge_stage_ingested", artifact=digest)
+            result = self.admit_staged_url(case_id, operator, intake)
             if body["analyze"]:
-                prompt = f"Perform static analysis of the newly admitted artifact {digest}. Summarize the findings and cite evidence."
                 try:
-                    result["analysis_task"] = self.queue_chat(case_id, operator, prompt)["id"]
+                    result["analysis_task"] = self.queue_chat(case_id, operator, staged_analysis_prompt(result["sha256"]))["id"]
                 except ApiError as error:
                     result["analysis_error"] = error.message
             return result
@@ -1206,32 +1227,41 @@ class Api:
 
     def send_chat(self, handler, operator, args, params):
         case_id = args[0]
-        message = self.body(handler).get("message")
+        body = self.body(handler)
+        message = body.get("message") if isinstance(body, dict) else None
         if not isinstance(message, str) or not 1 <= len(message.strip()) <= models.MAX_PROMPT:
             raise bad(f"Send a message of 1-{models.MAX_PROMPT} characters.")
-        return HTTPStatus.ACCEPTED, {"task": self.queue_chat(case_id, operator, message)}
+        url = chat_staging_url(message)
+        return HTTPStatus.ACCEPTED, {"task": self.queue_chat(case_id, operator, message, stage_url=url)}
 
-    def queue_chat(self, case_id, operator, message):
+    def queue_chat(self, case_id, operator, message, *, stage_url=None):
         _, record = require_case(self.app, case_id)
         require_open(record)
         config, settings = self.case_model(case_id)
 
         def job():
+            result = self.admit_staged_url(case_id, operator, intake) if intake is not None else {}
+            prompt = staged_analysis_prompt(result["sha256"]) if intake is not None else message
+            if intake is not None:
+                append_chat(self.state, case_id, [stamp({"role": "user", "text": prompt}, operator)])
             try:
-                rows = models.converse(self.state, case_id, config, settings, history, message, operator)
+                rows = models.converse(self.state, case_id, config, settings, history, prompt, operator)
             except Exception as error:
                 append_chat(self.state, case_id, [stamp({"role": "assistant", "text": "", "model": config["model"],
                                                          "error": tasks.safe_error(error)
                                                          if not isinstance(error, models.ModelError) else str(error)})])
                 raise
             append_chat(self.state, case_id, [stamp(row) for row in rows])
-            return {"messages": len(rows)}
+            return {**result, "messages": len(rows)}
         with CHAT_LOCK:
             if self.app.tasks.busy(case_id, "chat"):
                 raise ApiError(HTTPStatus.CONFLICT, "chat_busy", "The model is still answering the last message.")
             history = read_chat(self.state, case_id)
-            append_chat(self.state, case_id, [stamp({"role": "user", "text": message}, operator)])
-            return self.app.tasks.submit("chat", case_id, f"Chat in {case_id}", operator, job)
+            intake = self.prepare_staging(case_id, operator, stage_url) if stage_url is not None else None
+            if intake is None:
+                append_chat(self.state, case_id, [stamp({"role": "user", "text": message}, operator)])
+            title = f"Stage and analyze in {case_id}" if intake is not None else f"Chat in {case_id}"
+            return self.app.tasks.submit("chat", case_id, title, operator, job)
 
     def clear_chat(self, handler, operator, args, params):
         case_id = args[0]

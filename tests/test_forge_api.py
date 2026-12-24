@@ -85,6 +85,69 @@ class ForgeApiTests(ForgeServer, unittest.TestCase):
             fetch.assert_not_called()
             worker.assert_not_called()
 
+    def test_chat_staging_admits_before_analysis_and_keeps_url_out_of_chat(self):
+        self.assertEqual(self.api("POST", "models", {
+            "id": "lab-staging", "name": "Lab staging", "provider": "ollama",
+            "base_url": "http://127.0.0.1:11434", "model": "fixture",
+        })[0], 200)
+        self.assertEqual(self.api("PUT", "cases/review/settings", {
+            "model": "lab-staging", "allow_cloud": False, "role": "intake", "tools": ["artifact_summary"],
+        })[0], 200)
+        data = b"benign chat staging fixture"
+        digest = hashlib.sha256(data).hexdigest()
+        url = "https://staging.example/file.bin?token=fixture"
+        route = "cases/review/chat"
+        admitted = []
+
+        def ingest(record, args, *, source, writable, diagnostics):
+            self.assertEqual(record["case"], "review")
+            self.assertEqual(args[0], "ingest")
+            self.assertTrue(writable)
+            self.assertEqual(source.read(), data)
+            admitted.append(digest)
+            return 0, json.dumps({"sha256": digest, "size": len(data)}).encode()
+
+        def analyze(state, case_id, config, settings, history, message, operator):
+            self.assertTrue(admitted)
+            self.assertIn(digest, message)
+            self.assertNotIn(url, message)
+            return [{"role": "assistant", "text": "Inspected the fixture."}]
+
+        addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 443))]
+        with patch.object(cli.socket, "getaddrinfo", return_value=addresses), \
+                patch.object(runtime, "capped_run", return_value=(0, data)) as fetch, \
+                patch.object(runtime, "worker", side_effect=ingest), patch.object(models, "converse", side_effect=analyze):
+            for message in (f"Can you stage and analyze this URL: {url}", f"{url}\nStage and analyze"):
+                status, queued = self.api("POST", route, {"message": message})
+                self.assertEqual(status, 202)
+                task = self.wait(queued["task"])
+                self.assertEqual(task["kind"], "chat")
+                self.assertEqual(task["state"], "succeeded", task)
+                self.assertEqual(task["result"], {"sha256": digest, "size": len(data), "messages": 1})
+            self.assertEqual(fetch.call_count, 2)
+            arguments = fetch.call_args.args[0]
+            self.assertEqual(arguments[-6:], ["--noproxy", "*", "--connect-to", "::93.184.215.14:443", "--", url])
+            self.assertNotIn(url, json.dumps(self.api("GET", route)[1]))
+            self.assertNotIn(url, json.dumps(self.audit()))
+
+    def test_chat_links_trigger_downloads_only_in_explicit_staging_commands(self):
+        config = {"provider": "ollama", "base_url": "http://127.0.0.1:11434", "model": "fixture"}
+        settings = {"role": "intake", "tools": ["artifact_summary"]}
+        url = "https://staging.example/file.bin"
+        route = "cases/review/chat"
+        with patch.object(forge_api.Api, "case_model", return_value=(config, settings)), \
+                patch.object(runtime, "capped_run") as fetch, \
+                patch.object(models, "converse", return_value=[{"role": "assistant", "text": "Discussed the link."}]) as chat:
+            for message in (f"Discuss this indicator {url}", url):
+                status, queued = self.api("POST", route, {"message": message})
+                self.assertEqual(status, 202)
+                self.assertEqual(self.wait(queued["task"])["state"], "succeeded")
+            for message in ("Stage and analyze http://staging.example/file.bin",
+                            f"Stage and analyze {url}\nhttps://example.org/other.bin"):
+                self.assertEqual(self.api("POST", route, {"message": message})[0], 400)
+            fetch.assert_not_called()
+            self.assertEqual(chat.call_count, 2)
+
     def audit(self, case="review"):
         path = runtime.case_path(self.state, case) / "audit.jsonl"
         return [json.loads(line) for line in path.read_text(encoding="ascii").splitlines()] if path.exists() else []

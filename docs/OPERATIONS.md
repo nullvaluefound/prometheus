@@ -48,6 +48,8 @@ Compare manifests by exact release and actual artifacts. Capture partial transfe
 
 In Forge, open the case's **Artifacts** tab and submit the file's public HTTPS URL under **Stage from HTTPS**. Forge downloads the file, hashes it, and admits it to the case. With **Analyze after staging** selected, Forge queues a case chat about the admitted artifact. The URL is used for the transfer and stays out of the chat and evidence ledger. The download is limited to 128 MiB and redirects are refused.
 
+You can also send `Stage and analyze https://staging.example/file.bin` in **case chat**. You can paste the URL on the first line and write `Stage and analyze` on the second. Forge stages the file from your signed-in request and sends the resulting SHA-256 to the case model for static analysis.
+
 For the separate case model tool `stage_artifact`, register the exact HTTPS URL and expected SHA-256. Enable the tool in the case's allowed tools and give the model the digest. The broker verifies the transfer and rechecks the approval before admission. Use `revoke-stage CASE SHA256` to withdraw access to that source.
 
 ```text
