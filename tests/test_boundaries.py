@@ -1,5 +1,7 @@
+import argparse
 import datetime as dt
 import gzip
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -8,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from re_harness import case, decoding, policy, projection, runtime, server
+from re_harness import case, cli, decoding, forge, local_model, policy, projection, runtime, server
 
 DIGEST = "a" * 64
 SCHEMA_ARGS = {"artifact": DIGEST, "address": "0x1000"}
@@ -165,6 +167,67 @@ class BrokerTests(unittest.TestCase):
         for bad in ({"newline_count": 5}, {"newline_count": True}, {"newline_count": 2, "stdout": "fixture"}):
             with self.subTest(summary=bad), self.assertRaises(ValueError):
                 projection.project({**result, "summary": bad}, "artifact_cli", args, False)
+
+    def test_model_staging_uses_only_the_cases_approved_source(self):
+        url = "https://staging.example/fixture.bin"
+        data = b"benign staging fixture"
+        digest = hashlib.sha256(data).hexdigest()
+        broker = server.Broker(self.state, "fixture", local_model.ROLES["intake"], audience="local")
+        request = {"name": "stage_artifact", "arguments": {"artifact": digest}}
+        added = {}
+
+        def fetch(command, *_):
+            self.assertEqual(command[-2:], ["--", url])
+            audit = (self.folder / "audit.jsonl").read_text()
+            self.assertIn('"decision": "dispatched"', audit)
+            self.assertNotIn(url, audit)
+            return 0, data
+
+        def admit(record, command, *, source, writable, diagnostics):
+            self.assertEqual(record["case"], "fixture")
+            self.assertEqual(command, ["ingest", "--source=Approved fixture", "--completeness=complete"])
+            self.assertEqual(source.read(), data)
+            self.assertTrue(writable)
+            self.assertFalse(diagnostics)
+            added[digest] = {}
+            return 0, json.dumps({"sha256": digest}).encode("ascii")
+
+        with patch.object(runtime, "capped_run", side_effect=fetch) as transfer, \
+                patch.object(forge, "case_ledger", return_value={"artifacts": added}), \
+                patch.object(runtime, "worker", side_effect=admit) as worker:
+            self.assertIn("staging_approval_required", broker.call(request)["content"][0]["text"])
+            approved = argparse.Namespace(command="approve-stage", case="fixture", url=url, sha256=digest,
+                                          source="Approved fixture")
+            with patch.object(cli, "STATE", self.state), patch.object(cli, "emit"):
+                cli.change_stage_approval(approved)
+            unsolicited_url = {"name": "stage_artifact", "arguments": {"artifact": digest, "url": url}}
+            self.assertTrue(broker.call(unsolicited_url)["isError"])
+            transfer.assert_not_called()
+            reply = broker.call(request)
+            self.assertEqual(json.loads(reply["content"][0]["text"]), {"status": "admitted", "artifact": digest})
+            self.assertIn(digest, broker.admitted())
+            self.assertIn("already_admitted", broker.call(request)["content"][0]["text"])
+            transfer.assert_called_once()
+            worker.assert_called_once()
+            self.assertNotIn(url, (self.folder / "audit.jsonl").read_text())
+
+    def test_model_staging_rechecks_revocation_after_download(self):
+        data = b"benign revoked fixture"
+        digest = hashlib.sha256(data).hexdigest()
+        approval = self.folder / "stage-approvals.json"
+        case.atomic_json(approval, {digest: {"url": "https://staging.example/fixture.bin", "source": "Fixture"}})
+        broker = server.Broker(self.state, "fixture", {"stage_artifact"}, audience="local")
+        request = {"name": "stage_artifact", "arguments": {"artifact": digest}}
+
+        def fetch(*_):
+            with patch.object(cli, "STATE", self.state), patch.object(cli, "emit"):
+                cli.change_stage_approval(argparse.Namespace(command="revoke-stage", case="fixture", sha256=digest))
+            return 0, data
+
+        with patch.object(runtime, "capped_run", side_effect=fetch), \
+                patch.object(forge, "case_ledger", return_value={"artifacts": {}}), patch.object(runtime, "worker") as worker:
+            self.assertIn("staging_approval_required", broker.call(request)["content"][0]["text"])
+            worker.assert_not_called()
 
     def test_audience_and_revocation_during_analysis(self):
         self.grant("local")

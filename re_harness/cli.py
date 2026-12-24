@@ -280,15 +280,8 @@ def intake_source(args):
             yield stream
         return
 
-    # Only the operator CLI reaches the network. Pass the artifact to the same intake path as a local file.
-    try:
-        url = urlsplit(args.url)
-        valid = (policy.match(args.url, r"https://[!-~]{1,4096}") and url.hostname and url.username is None
-                 and "#" not in args.url and "\\" not in args.url)
-    except ValueError:
-        valid = False
-    if not valid:
-        raise runtime.RuntimeFailure("Provide an HTTPS URL without embedded login credentials or a fragment")
+    # Network staging is performed by the host. The downloaded bytes go to the same intake path as a local file.
+    validate_stage_url(args.url)
     if not policy.match(args.sha256, policy.DIGEST):
         raise runtime.RuntimeFailure("Provide the expected lowercase SHA-256")
     clients = {
@@ -316,17 +309,75 @@ def intake_source(args):
         yield stream
 
 
+def validate_stage_url(value):
+    try:
+        url = urlsplit(value)
+        valid = (policy.match(value, r"https://[!-~]{1,4096}") and url.hostname and url.username is None
+                 and "#" not in value and "\\" not in value)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise runtime.RuntimeFailure("Provide an HTTPS URL without embedded login credentials or a fragment")
+
+
+STAGE_APPROVAL_LIMIT = 64
+
+
+def stage_approvals(folder):
+    try:
+        approvals = runtime.read_json(folder / "stage-approvals.json")
+    except FileNotFoundError:
+        return {}
+    if not isinstance(approvals, dict) or len(approvals) > STAGE_APPROVAL_LIMIT:
+        raise runtime.RuntimeFailure("Invalid staging approval file")
+    return approvals
+
+
+def stage_approval(folder, digest):
+    approved = stage_approvals(folder).get(digest)
+    if approved is None:
+        raise policy.Denied("staging_approval_required")
+    if (not isinstance(approved, dict) or set(approved) != {"url", "source"} or
+            not policy.match(approved["source"], LABEL)):
+        raise runtime.RuntimeFailure("Invalid staging approval")
+    validate_stage_url(approved["url"])
+    return approved
+
+
+def change_stage_approval(args):
+    folder = runtime.case_path(STATE, args.case)
+    if not policy.match(args.sha256, policy.DIGEST):
+        raise runtime.RuntimeFailure("Provide the expected lowercase SHA-256")
+    with runtime.operator_lock(folder):
+        runtime.load_case(STATE, args.case)
+        approvals = stage_approvals(folder)
+        if args.command == "approve-stage":
+            validate_stage_url(args.url)
+            if args.sha256 not in approvals and len(approvals) >= STAGE_APPROVAL_LIMIT:
+                raise runtime.RuntimeFailure("This case already has the maximum number of staging approvals")
+            approvals[args.sha256] = {"url": args.url, "source": args.source}
+        else:
+            approvals.pop(args.sha256, None)
+        runtime.audit(folder, case=args.case, decision=args.command.replace("-", "_"), artifact=args.sha256)
+        atomic_json(folder / "stage-approvals.json", approvals)
+    emit({"case": args.case, "operation": args.command, "sha256": args.sha256})
+
+
+def admit_source(record, stream, args, *, diagnostics=False):
+    info = os.fstat(stream.fileno())
+    if not stat.S_ISREG(info.st_mode) or info.st_size > policy.MAX_ARTIFACT:
+        raise runtime.RuntimeFailure("Input must be a regular file no larger than 128 MiB")
+    return call_worker(record, ["ingest", *operator_options(args)], source=stream, writable=True,
+                       diagnostics=diagnostics)
+
+
 def run_operation(args, record, options):
     """Run one operator command in the worker and return its response and audited outcome."""
     if args.command in ("ingest", "stage"):
         if not all(value is None or policy.match(value, LABEL) for value in (args.source, args.relation)):
             raise runtime.RuntimeFailure("Use short sanitized source and relation labels without credentials or URLs")
         with intake_source(args) as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > policy.MAX_ARTIFACT:
-                raise runtime.RuntimeFailure("Input must be a regular file no larger than 128 MiB")
-            response = call_worker(record, ["ingest", *operator_options(args)], source=stream, writable=True,
-                                   diagnostics=True)
+            response = admit_source(record, stream, args, diagnostics=True)
         return response, result_digest(response)
     if args.command == "derive":
         if not policy.match(args.artifact, policy.DIGEST) or not (0 <= args.offset < policy.MAX_ARTIFACT and
@@ -529,6 +580,11 @@ def make_parser():
     stage.add_argument("url", help="HTTPS URL of an operator-approved artifact")
     stage.add_argument("--sha256", required=True, help="Expected lowercase SHA-256")
     stage.add_argument("--client", choices=("curl", "wget"), default="curl")
+    approve_stage = command("approve-stage", change_stage_approval)
+    approve_stage.add_argument("sha256")
+    approve_stage.add_argument("url", help="Exact HTTPS URL on an operator-controlled staging server")
+    approve_stage.add_argument("--source", required=True, type=bounded_text(160, LABEL))
+    command("revoke-stage", change_stage_approval).add_argument("sha256")
     for intake in (ingest, stage):
         intake.add_argument("--source", required=True, type=bounded_text(160, LABEL))
         intake.add_argument("--parent")

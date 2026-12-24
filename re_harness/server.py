@@ -5,8 +5,9 @@ import json
 import subprocess
 import sys
 import uuid
+from types import SimpleNamespace
 
-from . import evidence, investigation, policy, projection, runtime
+from . import evidence, events, investigation, policy, projection, runtime
 
 PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 UNIDENTIFIED = "unidentified-grant"
@@ -100,12 +101,14 @@ class Broker:
         return self.manifest
 
     def state_call(self, name, raw, event):
-        """A case-state tool: the same budget, role, scope and pre-dispatch audit as a sample tool, and no worker."""
+        """Apply the case, role and audit gates to case-state tools."""
         values = investigation.validate(name, raw)
         event.update(tool=name, arguments=investigation.audit_fields(values))
         if name not in self.allowed_tools:
             raise policy.Denied("tool_outside_role")
         scope = self.current_scope()
+        if name == "stage_artifact":
+            return self.stage_artifact(values["artifact"], event)
         runtime.audit(self.folder, **event, decision="dispatched", excerpt=False)
         context = investigation.Context(self.state, self.case_id, self.folder, self.session, self.audience,
                                         self.released_grants | self.context_grants,
@@ -120,6 +123,35 @@ class Broker:
         self.context_grants.update(taint)
         runtime.audit(self.folder, **event, decision="completed", excerpt=False, **ids)
         return call_result(reply)
+
+    def stage_artifact(self, digest, event):
+        # The operator entry binds an exact URL and digest to this case. The agent selects only the digest.
+        from . import cli
+
+        approved = cli.stage_approval(self.folder, digest)
+        if digest in self.admitted():
+            runtime.audit(self.folder, **event, decision="completed", artifact=digest)
+            return call_result({"status": "already_admitted", "artifact": digest})
+        args = SimpleNamespace(command="stage", sha256=digest, client="curl", completeness="complete", **approved)
+        runtime.audit(self.folder, **event, decision="dispatched", excerpt=False)
+        # A slow transfer holds no case lock. Recheck approval and case state immediately before writing.
+        with cli.intake_source(args) as stream, runtime.operator_lock(self.folder):
+            scope = self.current_scope()
+            stopped = self.interrupt() if self.interrupt is not None else None
+            if stopped:
+                raise policy.Denied(stopped)
+            if cli.stage_approval(self.folder, digest) != approved:
+                raise policy.Denied("staging_approval_changed")
+            self.manifest = None
+            already_admitted = digest in self.admitted()
+            if not already_admitted:
+                response = strict_json(cli.admit_source(scope, stream, args))
+                if response.get("sha256") != digest:
+                    raise runtime.RuntimeFailure("Unexpected staging intake result")
+                self.manifest = None
+                events.bump(f"case:{self.case_id}")
+            runtime.audit(self.folder, **event, decision="completed", artifact=digest)
+        return call_result({"status": "already_admitted" if already_admitted else "admitted", "artifact": digest})
 
     def call(self, params):
         ticket = uuid.uuid4().hex
