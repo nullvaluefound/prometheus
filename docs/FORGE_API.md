@@ -211,6 +211,7 @@ interface EvidenceEntry {        // the exact reply the broker released, under i
 - `DELETE api/cases/{id}/grants/{grant}` returns `{ revoked: id }`.
 - `GET api/cases/{id}/requests` returns `{ requests: GrantRequest[] }`: pending requests oldest first, then the newest 50 decided.
 - `POST api/cases/{id}/requests/{request}/decide` with `{ decision: "approve", minutes }` (1–60) issues a grant for exactly the request's tool, arguments and audience and returns the decided `GrantRequest`. `{ decision: "deny", note? }` (note up to 200 characters) records the denial. A request that is already decided returns 409 `request_already_decided`; a paused case returns 409 `grant_refused`. A closed case can deny but not approve.
+- An approval can include `retry_in_chat: true` for a request linked to an intercepted tool call in case chat. The response includes `retry_task` when the exact call is queued or `retry_error` when Forge issued the grant and could not queue the retry. Forge rechecks the specific grant and model permissions before releasing the result, then appends the tool outcome and a tool-free model follow-up to chat.
 - `POST api/cases/{id}/requests` with `{ action: "deny_all", note? }` denies every pending request and returns `{ denied: string[] }`.
 
 ### Investigation, evidence and proposed findings

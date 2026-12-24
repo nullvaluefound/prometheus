@@ -37,11 +37,14 @@ export function ChatTab({ ctx, draft, setDraft }: { ctx: CaseContext; draft: str
   activeRef.current = taskActive;
 
   const messages = list<ChatMessage>(chat.data?.messages).filter(isRecord);
-  const linkedRequests = messages.map((message) => message.request).filter(Boolean).join(":");
+  const chatRequests = new Set(messages.filter((message) => message.role === "tool" && message.decision === "intercepted")
+    .map((message) => message.request).filter(Boolean));
+  const linkedRequests = [...chatRequests].join(":");
   const requestsById = new Map(requests.rows.map((request) => [request.id, request]));
   const pendingRequests = requests.rows.filter((request) => request.state === "pending");
   const thinking = Boolean(chat.data?.busy) || taskActive;
   const staging = taskActive && task?.title.startsWith("Stage and analyze ");
+  const retrying = taskActive && task?.title.startsWith("Retry ");
   const settings = detail.settings;
   const model = list<ModelConfig>(models.data?.models).find((item) => item.id === settings?.model);
   const cloudBlocked = Boolean(model?.cloud) && !settings?.allow_cloud;
@@ -56,7 +59,12 @@ export function ChatTab({ ctx, draft, setDraft }: { ctx: CaseContext; draft: str
     if (linkedRequests) reloadRequests();
   }, [linkedRequests, reloadRequests]);
 
-  const refreshGrantRequests = () => {
+  const refreshGrantRequests = (retryTask?: Task) => {
+    if (retryTask) {
+      setError(null);
+      setPending(retryTask);
+      chat.reload();
+    }
     reloadRequests();
     ctx.reload();
   };
@@ -155,13 +163,15 @@ export function ChatTab({ ctx, draft, setDraft }: { ctx: CaseContext; draft: str
                   <span />
                   <span />
                 </span>
-                {task?.state === "queued" ? "Queued behind other tasks…" : staging ? "Staging and analyzing…" : "thinking…"}
+                {task?.state === "queued" ? "Queued behind other tasks…" : staging ? "Staging and analyzing…"
+                  : retrying ? "Retrying the approved tool call…" : "thinking…"}
               </li>
             )}
           </ol>
         )}
         <p className="sr-only" role="status">
-          {staging ? "Forge is staging and analyzing the artifact." : thinking ? "The model is working." : ""}
+          {staging ? "Forge is staging and analyzing the artifact." : retrying ? "Forge is retrying the approved tool call."
+            : thinking ? "The model is working." : ""}
         </p>
 
         {requests.error && <ErrorNote message={`Could not refresh grant requests. ${requests.error}`} onRetry={reloadRequests} />}
@@ -171,7 +181,7 @@ export function ChatTab({ ctx, draft, setDraft }: { ctx: CaseContext; draft: str
             <ul className="rows request-list">
               {pendingRequests.map((request) => (
                 <li key={request.id} id={`chat-grant-${request.id}`} tabIndex={-1}>
-                  <PendingRequest ctx={ctx} request={request} onDecided={refreshGrantRequests} />
+                  <PendingRequest ctx={ctx} request={request} retryInChat={chatRequests.has(request.id)} onDecided={refreshGrantRequests} />
                 </li>
               ))}
             </ul>
@@ -240,7 +250,7 @@ function MessageRow({
     return (
       <li className={`msg msg-tool${tone}`}>
         <div className="msg-meta">
-          <span className="msg-who">{decision === "intercepted" ? "Intercepted tool call" : "Tool call"}</span>
+          <span className="msg-who">{message.retry_for ? "Approved tool retry" : decision === "intercepted" ? "Intercepted tool call" : "Tool call"}</span>
           {message.tool && <code>{txt(message.tool)}</code>}
           {decision && <DecisionChip decision={decision} />}
           <Time utc={message.utc} relative />

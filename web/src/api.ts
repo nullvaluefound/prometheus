@@ -150,6 +150,7 @@ export interface ChatMessage {
   grants?: string[]; // assistant rows: excerpt grants the text may quote
   wrapup?: boolean; // assistant rows: the tool-free summary written when the turn budget ran out
   request?: string; // tool rows: the grant request filed for this refused call
+  retry_for?: string; // tool rows: the approved request Forge retried
 }
 
 export type RequestState = "pending" | "approved" | "denied";
@@ -404,6 +405,15 @@ export interface DecideInput {
   decision: "approve" | "deny";
   minutes?: number;
   note?: string;
+}
+
+interface GrantDecisionInput extends DecideInput {
+  retry_in_chat?: boolean;
+}
+
+interface GrantDecision extends GrantRequest {
+  retry_task?: Task;
+  retry_error?: string;
 }
 
 export interface Me {
@@ -739,8 +749,8 @@ export const api = {
     post<Candidate>(`cases/${seg(id)}/candidates/${seg(candidate)}/reject`, { note }),
   requests: (id: string, opts?: Opts) => get<{ requests: GrantRequest[] }>(`cases/${seg(id)}/requests`, opts),
   denyAllRequests: (id: string, note?: string) => post<{ denied: string[] }>(`cases/${seg(id)}/requests`, { action: "deny_all", note }),
-  decideRequest: (id: string, request: string, input: DecideInput) =>
-    post<GrantRequest>(`cases/${seg(id)}/requests/${seg(request)}/decide`, input),
+  decideRequest: (id: string, request: string, input: GrantDecisionInput) =>
+    post<GrantDecision>(`cases/${seg(id)}/requests/${seg(request)}/decide`, input),
 
   chat: (id: string, opts?: Opts) => get<ChatState>(`cases/${seg(id)}/chat`, opts),
   sendChat: (id: string, message: string) => post<TaskEnvelope>(`cases/${seg(id)}/chat`, { message }),
