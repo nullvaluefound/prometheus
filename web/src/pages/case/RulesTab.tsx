@@ -16,7 +16,7 @@ import { Badge, ConfirmButton, Empty, ErrorNote, Loading, Note, Panel, Time } fr
 import { DIGEST, LIMIT_DEFAULT, argText, isRecord, list, short, txt } from "../../format";
 import { errorMessage, useResource, type Resource } from "../../hooks";
 import type { CaseContext } from "../CaseView";
-import { ArtifactPicker, SelectorFields, ToolBadges, chosenArtifact, parseSelector, usableTools } from "./ToolsTab";
+import { ArtifactPicker, SelectorFields, ToolArgumentFields, ToolBadges, chosenArtifact, exampleFields, parseFields, parseSelector, usableTools } from "./ToolsTab";
 import { RequestsPanel } from "./RequestsPanel";
 
 export function RulesTab({ ctx, policy }: { ctx: CaseContext; policy: Resource<Policy> }) {
@@ -124,12 +124,14 @@ function NewGrantPanel({ ctx, policy }: { ctx: CaseContext; policy: Resource<Pol
   const [address, setAddress] = useState("");
   const [offset, setOffset] = useState("0");
   const [limit, setLimit] = useState(String(LIMIT_DEFAULT));
+  const [fields, setFields] = useState<string | null>(null);
   const [audience, setAudience] = useState<Audience>("local");
   const [minutes, setMinutes] = useState("10");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const tool = tools.find((item) => item.name === toolName) ?? tools[0];
   const chosen = chosenArtifact(artifacts, artifact);
+  const fieldText = fields ?? exampleFields(tool);
   const disabled = ctx.inactive !== null;
 
   const submit = async (event: FormEvent) => {
@@ -142,8 +144,9 @@ function NewGrantPanel({ ctx, policy }: { ctx: CaseContext; policy: Resource<Pol
       return;
     }
     const parsed = parseSelector(tool, address, offset, limit);
-    if (parsed.error) {
-      setError(parsed.error);
+    const extra = parseFields(tool, fieldText);
+    if (parsed.error || extra.error) {
+      setError(parsed.error ?? extra.error ?? null);
       return;
     }
     const span = Number(minutes);
@@ -153,7 +156,7 @@ function NewGrantPanel({ ctx, policy }: { ctx: CaseContext; policy: Resource<Pol
     }
     setSubmitting(true);
     try {
-      const grant = await api.createGrant(ctx.id, { tool: tool.name, artifact: digest, ...parsed.args, audience, minutes: span });
+      const grant = await api.createGrant(ctx.id, { ...parsed.args, ...extra.args, tool: tool.name, artifact: digest, audience, minutes: span });
       toast(`Grant ${short(grant.id, 8)} active for ${span} min.`, "ok");
       ctx.reload();
     } catch (failure) {
@@ -182,7 +185,17 @@ function NewGrantPanel({ ctx, policy }: { ctx: CaseContext; policy: Resource<Pol
           <div className="form-grid">
             <label className="field">
               <span>Tool</span>
-              <select className="mono" name="tool" value={tool?.name ?? ""} onChange={(event) => setToolName(event.target.value)} disabled={disabled}>
+              <select
+                className="mono"
+                name="tool"
+                value={tool?.name ?? ""}
+                onChange={(event) => {
+                  setToolName(event.target.value);
+                  setFields(null);
+                  setError(null);
+                }}
+                disabled={disabled}
+              >
                 {tools.map((item) => (
                   <option key={item.name} value={item.name}>
                     {item.name}
@@ -227,6 +240,7 @@ function NewGrantPanel({ ctx, policy }: { ctx: CaseContext; policy: Resource<Pol
               />
             </label>
           </div>
+          <ToolArgumentFields tool={tool} value={fieldText} onChange={setFields} disabled={disabled} />
           {tool && <ToolBadges tool={tool} />}
           <p className="muted small">
             <strong>local</strong> applies to the built-in model runner. <strong>mcp</strong> applies to clients on the case's MCP broker and can
