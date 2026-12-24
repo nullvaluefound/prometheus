@@ -46,7 +46,13 @@ python -m re_harness.cli inspect case-001 capa_triage $sha --full --output 'C:\R
 
 Compare manifests by exact release and actual artifacts. Capture partial transfers and conditional alternatives distinctly.
 
-For an artifact you host, run `stage` on the operator host with its expected SHA-256 and a source label. The command downloads one HTTPS response using `curl` or `wget`, verifies the digest, and admits the file through the ordinary case intake. It caps the download at 128 MiB and refuses redirects. Share the admitted SHA-256 with the agents for offline analysis.
+For an artifact you host, approve the exact HTTPS URL and expected SHA-256 for its case. Enable `stage_artifact` in the case model's allowed tools and tell the model the approved SHA-256. The model can call the tool to admit the artifact and then analyze it. The broker makes the HTTPS request with `curl`, caps the download at 128 MiB, refuses redirects, verifies the digest and rechecks the approval before admission. The URL stays in the local approval file. Use `revoke-stage CASE SHA256` to withdraw access to that source.
+
+```text
+python -m re_harness.cli approve-stage case-001 EXPECTED_SHA256 https://staging.example/fixture.bin --source "Operator staging server"
+```
+
+Use `stage` for direct operator intake with `curl` or `wget`.
 
 ```text
 python -m re_harness.cli stage case-001 https://staging.example/fixture.bin --sha256 EXPECTED_SHA256 --client curl --source "Operator staging server"

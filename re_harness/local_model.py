@@ -15,7 +15,7 @@ TRIAGE_BYTES = {"artifact_structure", "carve_scan", "string_search", "crypto_con
 BYTES = TRIAGE_BYTES | {"bytes_transform", "bytes_view", "api_hash_resolve", "test_yara_rule", "document_view",
                         "artifact_compare"}
 ROLES = {
-    "intake": {"artifact_summary", "artifact_strings", "yara_scan", "capa_triage"} | TRIAGE_BYTES | NOTES,
+    "intake": {"artifact_summary", "artifact_strings", "yara_scan", "capa_triage", "stage_artifact"} | TRIAGE_BYTES | NOTES,
     "native": set(policy.TOOLS) | set(investigation.TOOLS),
     "evidence": {"artifact_summary", "artifact_strings", "artifact_imports", "ghidra_functions", "ghidra_xrefs",
                  "yara_scan", "capa_triage"} | BYTES | set(investigation.TOOLS),
