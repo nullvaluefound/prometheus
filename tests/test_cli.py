@@ -180,17 +180,18 @@ class CliTests(unittest.TestCase):
             return json.dumps({"sha256": digest}).encode("ascii")
 
         for client in ("curl", "wget"):
-            args = parse("stage", "fixture", url, "--sha256", digest, "--source", "Operator staging",
-                         "--client", client)
-            with self.subTest(client=client), patch.object(runtime, "capped_run", return_value=(0, data)) as fetch, \
-                    patch.object(cli, "call_worker", side_effect=ingest) as worker, contextlib.redirect_stdout(io.StringIO()):
-                cli.operator_action(args)
-            worker.assert_called_once()
-            command, *_, cap = fetch.call_args.args
-            self.assertEqual(command[0], client)
-            self.assertEqual(command[-2:], ["--", url])
-            self.assertEqual(cap, policy.MAX_ARTIFACT)
-            self.assertEqual(self.events()[-1]["sha256"], digest)
+            for expected in ((), ("--sha256", digest)):
+                args = parse("stage", "fixture", url, "--source", "Operator staging", "--client", client, *expected)
+                with self.subTest(client=client, expected=bool(expected)), \
+                        patch.object(runtime, "capped_run", return_value=(0, data)) as fetch, \
+                        patch.object(cli, "call_worker", side_effect=ingest) as worker, contextlib.redirect_stdout(io.StringIO()):
+                    cli.operator_action(args)
+                worker.assert_called_once()
+                command, *_, cap = fetch.call_args.args
+                self.assertEqual(command[0], client)
+                self.assertEqual(command[-2:], ["--", url])
+                self.assertEqual(cap, policy.MAX_ARTIFACT)
+                self.assertEqual(self.events()[-1]["sha256"], digest)
         self.assertNotIn(url, json.dumps(self.events()))
 
     def test_stage_rejects_unsafe_inputs_and_wrong_digests(self):

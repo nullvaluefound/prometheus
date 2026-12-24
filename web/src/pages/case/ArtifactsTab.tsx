@@ -4,6 +4,7 @@ import { TaskOutcome } from "../../components/ResultView";
 import { Empty, Note, Panel, TaskChip, Time } from "../../components/ui";
 import { DIGEST, MAX_UPLOAD_BYTES, SOURCE_LABEL, SOURCE_PATTERN, fmtBytes, fmtCount, isRecord, list, short, txt } from "../../format";
 import { errorMessage, isTerminal, useTask } from "../../hooks";
+import { caseHref } from "../../router";
 import type { CaseContext } from "../CaseView";
 
 const TOO_LARGE =
@@ -27,11 +28,12 @@ export function ArtifactsTab({
   return (
     <div className="stack">
       <UploadPanel ctx={ctx} />
+      <StagePanel ctx={ctx} />
       <Panel title="Ledger artifacts">
         {!ledger ? (
           <Note tone="warn">The evidence ledger is unavailable. Check the Docker engine and run verify.</Note>
         ) : artifacts.length === 0 ? (
-          <Empty>No artifacts admitted yet. Upload one above.</Empty>
+          <Empty>No artifacts admitted yet.</Empty>
         ) : (
           <div className="table-wrap">
             <table className="data wide">
@@ -92,6 +94,72 @@ export function ArtifactsTab({
         {ctx.inactive && artifacts.length > 0 && <p className="muted small">{ctx.inactive}</p>}
       </Panel>
     </div>
+  );
+}
+
+function StagePanel({ ctx }: { ctx: CaseContext }) {
+  const [url, setUrl] = useState("");
+  const [analyze, setAnalyze] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [started, setStarted] = useState<Task | null>(null);
+  const task = useTask(started?.id ?? null, {
+    initial: started,
+    onSettled: (result) => {
+      if (result.state === "succeeded") ctx.reload();
+    },
+  }).task ?? started;
+  const pending = submitting || (task !== null && !isTerminal(task.state));
+  const disabled = ctx.inactive !== null || pending;
+  const hasModel = Boolean(ctx.detail.settings.model);
+  const result = task && isRecord(task.result) ? task.result : null;
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    setStarted(null);
+    setSubmitting(true);
+    try {
+      const reply = await api.stageArtifact(ctx.id, url.trim(), hasModel && analyze);
+      setStarted(reply.task);
+      setUrl("");
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Panel title="Stage from HTTPS">
+      <form className="stack-sm" onSubmit={submit}>
+        {error && <Note tone="err">{error}</Note>}
+        <label className="field">
+          <span>Public HTTPS URL</span>
+          <input name="url" type="url" value={url} onChange={(event) => setUrl(event.target.value)}
+            placeholder="https://staging.example/file.bin" autoComplete="off" maxLength={4104} required disabled={disabled} />
+        </label>
+        {hasModel && (
+          <label className="check">
+            <input type="checkbox" checked={analyze} onChange={(event) => setAnalyze(event.target.checked)} disabled={disabled} />
+            Analyze after staging
+          </label>
+        )}
+        <div className="form-actions">
+          <button type="submit" disabled={disabled}>
+            {pending ? "Staging…" : hasModel && analyze ? "Stage and analyze" : "Stage"}
+          </button>
+        </div>
+      </form>
+      {task && (
+        <div className="stack-sm upload-status" aria-live="polite">
+          <TaskChip state={task.state} />
+          <TaskOutcome task={task} />
+          {result && typeof result.analysis_task === "string" && <a href={caseHref(ctx.id, "chat") ?? "#"}>Open case analysis</a>}
+          {result && typeof result.analysis_error === "string" && <Note tone="warn">{result.analysis_error}</Note>}
+        </div>
+      )}
+    </Panel>
   );
 }
 

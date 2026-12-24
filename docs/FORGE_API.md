@@ -190,6 +190,7 @@ interface EvidenceEntry {        // the exact reply the broker released, under i
 - `POST api/cases/{id}/pause` and `POST api/cases/{id}/resume` return `{ status }`. They are audited with `via=forge` and the operator name.
 - `PUT api/cases/{id}/settings` with `CaseSettings` returns `CaseSettings`. It returns 409 if `allow_cloud` is false while a cloud model is selected.
 - `POST api/cases/{id}/artifacts?source=<label>&completeness=complete|partial|unknown` with a raw-bytes body returns `202 {task}` (kind `ingest`). The result is `{ sha256, size }`. The label must match `[A-Za-z0-9][A-Za-z0-9 _./(),-]{0,159}`.
+- `POST api/cases/{id}/stage` with `{ url, analyze }` queues an authenticated operator's public HTTPS transfer. Forge limits the response to 128 MiB, refuses redirects, and hashes the bytes during case intake. The result includes `sha256`, `size`, and, when requested, `analysis_task` or `analysis_error`. The case's existing model and tool settings govern analysis.
 - `POST api/cases/{id}/tools/{tool}` with `{ artifact, address?, offset?, limit? }` returns `202 {task}` (kind `tool`). This is an operator inspection, so excerpts are included. The result is the projected tool reply, shaped per tool as in `docs/TOOLS.md`.
 - `POST api/cases/{id}/report` returns `202 {task}` (kind `report`). The result is `{ markdown: string }`.
 - `GET api/cases/{id}/audit` returns `{ audit: AuditEvent[] }` (newest 200).
