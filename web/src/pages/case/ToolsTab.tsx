@@ -57,7 +57,7 @@ const EXAMPLES: Record<string, Record<string, unknown>> = {
   api_hash_resolve: { hashes: [] },
 };
 
-export function hasFields(tool: PolicyTool | undefined): boolean {
+function hasFields(tool: PolicyTool | undefined): boolean {
   return Boolean(tool && isRecord(tool.fields) && Object.keys(tool.fields).length > 0);
 }
 
@@ -79,6 +79,35 @@ export function parseFields(tool: PolicyTool, text: string): { args: Record<stri
   const unknown = Object.keys(value).filter((key) => !allowed.has(key));
   if (unknown.length) return { args: {}, error: `This tool does not take ${unknown.join(", ")}.` };
   return { args: value };
+}
+
+export function ToolArgumentFields({
+  tool,
+  value,
+  onChange,
+  disabled,
+}: {
+  tool: PolicyTool | undefined;
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+}) {
+  if (!hasFields(tool)) return null;
+  return (
+    <label className="field">
+      <span>Arguments (JSON)</span>
+      <textarea
+        className="mono"
+        name="fields"
+        rows={4}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        spellCheck={false}
+        disabled={disabled}
+      />
+      <span className="hint">Fields: {Object.keys(tool?.fields ?? {}).join(", ")}. The Forge checks them against the tool's schema.</span>
+    </label>
+  );
 }
 
 export function parseSelector(tool: PolicyTool, address: string, offset: string, limit: string): { args: Omit<ToolArgs, "artifact">; error?: string } {
@@ -341,21 +370,7 @@ export function ToolsTab({
                 disabled={ctx.inactive !== null}
               />
             </div>
-            {hasFields(tool) && (
-              <label className="field">
-                <span>Arguments (JSON)</span>
-                <textarea
-                  className="mono"
-                  name="fields"
-                  rows={4}
-                  value={fields}
-                  onChange={(event) => setFields(event.target.value)}
-                  spellCheck={false}
-                  disabled={ctx.inactive !== null}
-                />
-                <span className="hint">Fields: {Object.keys(tool?.fields ?? {}).join(", ")}. The Forge checks them against the tool's schema.</span>
-              </label>
-            )}
+            <ToolArgumentFields tool={tool} value={fields} onChange={setFields} disabled={ctx.inactive !== null} />
             {tool && (
               <div className="tool-about">
                 <p>{txt(tool.description)}</p>
