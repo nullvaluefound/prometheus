@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, type GrantRequest } from "../../api";
+import { ApiError, api, type GrantRequest } from "../../api";
 import { useToast } from "../../components/toast";
 import { Badge, ConfirmButton, Empty, ErrorNote, Loading, Panel, Time } from "../../components/ui";
 import { argText, isRecord, list, short, txt } from "../../format";
@@ -14,17 +14,21 @@ function selectorText(request: GrantRequest): string {
     : "";
 }
 
+export function useGrantRequests(caseId: string) {
+  const requests = useResource(
+    (signal) => api.requests(caseId, { signal }),
+    `requests:${caseId}`,
+    (data) => (list<GrantRequest>(data.requests).some((row) => row.state === "pending") ? 10000 : 30000),
+    [`requests:${caseId}`],
+  );
+  return { ...requests, rows: list<GrantRequest>(requests.data?.requests).filter(isRecord) };
+}
+
 /** Grant requests the Forge filed from broker denials. Approving issues a grant for exactly the denied call. */
 export function RequestsPanel({ ctx }: { ctx: CaseContext }) {
-  const requests = useResource(
-    (signal) => api.requests(ctx.id, { signal }),
-    `requests:${ctx.id}`,
-    (data) => (list<GrantRequest>(data.requests).some((row) => row.state === "pending") ? 10000 : 30000),
-    [`requests:${ctx.id}`],
-  );
-  const rows = list<GrantRequest>(requests.data?.requests).filter(isRecord);
-  const pending = rows.filter((row) => row.state === "pending");
-  const decided = rows.filter((row) => row.state !== "pending").slice(0, 10);
+  const requests = useGrantRequests(ctx.id);
+  const pending = requests.rows.filter((row) => row.state === "pending");
+  const decided = requests.rows.filter((row) => row.state !== "pending").slice(0, 10);
   const toast = useToast();
   const reload = () => {
     requests.reload();
@@ -87,7 +91,7 @@ export function RequestsPanel({ ctx }: { ctx: CaseContext }) {
   );
 }
 
-function PendingRequest({ ctx, request, onDecided }: { ctx: CaseContext; request: GrantRequest; onDecided: () => void }) {
+export function PendingRequest({ ctx, request, onDecided }: { ctx: CaseContext; request: GrantRequest; onDecided: () => void }) {
   const toast = useToast();
   const [minutes, setMinutes] = useState("10");
   const [note, setNote] = useState("");
@@ -105,10 +109,13 @@ function PendingRequest({ ctx, request, onDecided }: { ctx: CaseContext; request
     setBusy(true);
     try {
       const decided = await api.decideRequest(ctx.id, request.id, decision === "approve" ? { decision, minutes: span } : { decision, note: note.trim() || undefined });
-      toast(decision === "approve" ? `Granted for ${span} min as ${short(decided.grant, 8)}.` : "Request denied.", "ok");
+      toast(decision === "approve" ? `Granted for ${span} min as ${short(decided.grant, 8)}. Ask the model to retry the call.` : "Request denied.", "ok");
       onDecided();
     } catch (error) {
       toast(errorMessage(error), "err");
+      if (error instanceof ApiError && error.code === "request_already_decided") {
+        onDecided();
+      }
     } finally {
       setBusy(false);
     }
