@@ -697,6 +697,8 @@ export const api = {
     request<TaskEnvelope>("POST", `cases/${seg(id)}/artifacts?${new URLSearchParams({ source, completeness })}`, {
       blob: file,
     }),
+  stageArtifact: (id: string, url: string, analyze: boolean) =>
+    post<TaskEnvelope>(`cases/${seg(id)}/stage`, { url, analyze }),
   runTool: (id: string, tool: string, args: ToolArgs) => post<TaskEnvelope>(`cases/${seg(id)}/tools/${seg(tool)}`, args),
   report: (id: string) => post<TaskEnvelope>(`cases/${seg(id)}/report`),
   audit: (id: string, opts?: Opts) => get<{ audit: AuditEvent[] }>(`cases/${seg(id)}/audit`, opts),

@@ -46,16 +46,18 @@ python -m re_harness.cli inspect case-001 capa_triage $sha --full --output 'C:\R
 
 Compare manifests by exact release and actual artifacts. Capture partial transfers and conditional alternatives distinctly.
 
-For an artifact you host, approve the exact HTTPS URL and expected SHA-256 for its case. Enable `stage_artifact` in the case model's allowed tools and tell the model the approved SHA-256. The model can call the tool to admit the artifact and then analyze it. The broker makes the HTTPS request with `curl`, caps the download at 128 MiB, refuses redirects, verifies the digest and rechecks the approval before admission. The URL stays in the local approval file. Use `revoke-stage CASE SHA256` to withdraw access to that source.
+In Forge, open the case's **Artifacts** tab and submit the file's public HTTPS URL under **Stage from HTTPS**. Forge downloads the file, hashes it, and admits it to the case. With **Analyze after staging** selected, Forge queues a case chat about the admitted artifact. The URL is used for the transfer and stays out of the chat and evidence ledger. The download is limited to 128 MiB and redirects are refused.
+
+For the separate case model tool `stage_artifact`, register the exact HTTPS URL and expected SHA-256. Enable the tool in the case's allowed tools and give the model the digest. The broker verifies the transfer and rechecks the approval before admission. Use `revoke-stage CASE SHA256` to withdraw access to that source.
 
 ```text
 python -m re_harness.cli approve-stage case-001 EXPECTED_SHA256 https://staging.example/fixture.bin --source "Operator staging server"
 ```
 
-Use `stage` for direct operator intake with `curl` or `wget`.
+Use `stage` for direct operator intake with `curl` or `wget`. Supply `--sha256` if you have an expected digest to verify.
 
 ```text
-python -m re_harness.cli stage case-001 https://staging.example/fixture.bin --sha256 EXPECTED_SHA256 --client curl --source "Operator staging server"
+python -m re_harness.cli stage case-001 https://staging.example/fixture.bin --client curl --source "Operator staging server"
 ```
 
 ## Capture evidence and report

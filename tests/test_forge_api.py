@@ -1,12 +1,14 @@
 import datetime as dt
+import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from re_harness import forge, forge_api, models, runtime
+from re_harness import cli, forge, forge_api, models, runtime
 from re_harness.case import atomic_json
 from tests.forge_support import ForgeServer, ScriptedAdapter, write_case
 
@@ -24,6 +26,64 @@ def ledger(digest):
 class ForgeApiTests(ForgeServer, unittest.TestCase):
     def setUp(self):
         self.start_forge()
+
+    def test_one_step_staging_admits_bytes_and_queues_case_analysis(self):
+        self.assertEqual(self.api("POST", "models", {
+            "id": "lab-staging", "name": "Lab staging", "provider": "ollama",
+            "base_url": "http://127.0.0.1:11434", "model": "fixture",
+        })[0], 200)
+        self.assertEqual(self.api("PUT", "cases/review/settings", {
+            "model": "lab-staging", "allow_cloud": False, "role": "intake", "tools": ["artifact_summary"],
+        })[0], 200)
+        data = b"benign direct staging fixture"
+        digest = hashlib.sha256(data).hexdigest()
+        url = "https://staging.example/artifact?token=fixture"
+        body = {"url": url, "analyze": True}
+        route = "cases/review/stage"
+
+        def ingest(record, args, *, source, writable, diagnostics):
+            self.assertEqual(record["case"], "review")
+            self.assertEqual(args[0], "ingest")
+            self.assertTrue(writable)
+            self.assertEqual(source.read(), data)
+            return 0, json.dumps({"sha256": digest, "size": len(data)}).encode()
+
+        addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 443))]
+        with patch.object(cli.socket, "getaddrinfo", return_value=addresses), \
+                patch.object(runtime, "capped_run", return_value=(0, data)) as fetch, \
+                patch.object(runtime, "worker", side_effect=ingest), \
+                patch.object(models, "converse", return_value=[{"role": "assistant", "text": "Inspected fixture."}]) as chat:
+            self.assertEqual(self.api("POST", route, body, headers={"Origin": self.origin})[0], 401)
+            self.assertEqual(self.api("POST", route, body, headers=self.operator)[0], 403)
+            fetch.assert_not_called()
+            status, created = self.api("POST", route, body)
+            self.assertEqual(status, 202)
+            finished = self.wait(created["task"])
+            self.assertEqual(finished["state"], "succeeded", finished)
+            result = finished["result"]
+            self.assertEqual(result["sha256"], digest)
+            self.assertEqual(self.wait({"id": result["analysis_task"]})["state"], "succeeded")
+            arguments = fetch.call_args.args[0]
+            self.assertEqual(arguments[-6:], ["--noproxy", "*", "--connect-to", "::93.184.215.14:443", "--", url])
+            self.assertIn(digest, chat.call_args.args[5])
+            self.assertNotIn(url, chat.call_args.args[5])
+            self.assertNotIn(url, json.dumps(self.audit()))
+
+    def test_url_intake_blocks_private_addresses_before_connecting(self):
+        addresses = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", 443)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443)),
+        ]
+        with patch.object(cli.socket, "getaddrinfo", return_value=addresses), \
+                patch.object(runtime, "capped_run") as fetch, patch.object(runtime, "worker") as worker:
+            for url in ("https://127.0.0.1/file", "https://staging.example/file"):
+                status, created = self.api("POST", "cases/review/stage", {"url": url, "analyze": False})
+                self.assertEqual(status, 202)
+                task = self.wait(created["task"])
+                self.assertEqual(task["state"], "failed")
+                self.assertIn("only public HTTPS", task["error"])
+            fetch.assert_not_called()
+            worker.assert_not_called()
 
     def audit(self, case="review"):
         path = runtime.case_path(self.state, case) / "audit.jsonl"

@@ -4,10 +4,12 @@ import argparse
 from contextlib import contextmanager
 import datetime as dt
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import stat
 import subprocess
 import sys
@@ -274,15 +276,15 @@ def report_options(record):
 
 
 @contextmanager
-def intake_source(args):
+def intake_source(args, *, public_url=False):
     if args.command == "ingest":
         with args.input.open("rb") as stream:
             yield stream
         return
 
     # Network staging is performed by the host. The downloaded bytes go to the same intake path as a local file.
-    validate_stage_url(args.url)
-    if not policy.match(args.sha256, policy.DIGEST):
+    url = validate_stage_url(args.url)
+    if args.sha256 is not None and not policy.match(args.sha256, policy.DIGEST):
         raise runtime.RuntimeFailure("Provide the expected lowercase SHA-256")
     clients = {
         "curl": ["--disable", "--silent", "--fail", "--globoff", "--proto", "=https", "--location",
@@ -292,8 +294,13 @@ def intake_source(args):
     }
     if args.client not in clients:
         raise runtime.RuntimeFailure("Choose curl or wget")
+    flags = clients[args.client]
+    if public_url:
+        if args.client != "curl":
+            raise runtime.RuntimeFailure("Forge URL intake requires curl")
+        flags += public_stage_flags(url)
     try:
-        code, data = runtime.capped_run([args.client, *clients[args.client], "--", args.url], subprocess.DEVNULL,
+        code, data = runtime.capped_run([args.client, *flags, "--", args.url], subprocess.DEVNULL,
                                         None, subprocess.DEVNULL, 125, policy.MAX_ARTIFACT)
     except FileNotFoundError as error:
         raise runtime.RuntimeFailure(f"Install {args.client} on the operator host") from error
@@ -301,7 +308,9 @@ def intake_source(args):
         raise runtime.RuntimeFailure("The staging download timed out") from error
     if code != 0:
         raise runtime.RuntimeFailure(f"The staging download failed ({args.client} exit {code})")
-    if hashlib.sha256(data).hexdigest() != args.sha256:
+    if not data and public_url:
+        raise runtime.RuntimeFailure("The staging download was empty")
+    if args.sha256 is not None and hashlib.sha256(data).hexdigest() != args.sha256:
         raise runtime.RuntimeFailure("Staged bytes do not match the expected SHA-256")
     with tempfile.TemporaryFile() as stream:
         stream.write(data)
@@ -310,14 +319,40 @@ def intake_source(args):
 
 
 def validate_stage_url(value):
+    message = "Provide an HTTPS URL without embedded login credentials or a fragment"
+    if not policy.match(value, r"https://[!-~]{1,4096}"):
+        raise runtime.RuntimeFailure(message)
     try:
         url = urlsplit(value)
-        valid = (policy.match(value, r"https://[!-~]{1,4096}") and url.hostname and url.username is None
-                 and "#" not in value and "\\" not in value)
+        valid = url.hostname and url.username is None and "#" not in value and "\\" not in value and url.port != 0
     except ValueError:
         valid = False
     if not valid:
-        raise runtime.RuntimeFailure("Provide an HTTPS URL without embedded login credentials or a fragment")
+        raise runtime.RuntimeFailure(message)
+    return url
+
+
+def public_stage_flags(url):
+    """Disable proxies and pin curl to the public address checked here."""
+    host, port = url.hostname, url.port or 443
+    try:
+        literal = ipaddress.ip_address(host)
+    except ValueError:
+        literal = None
+    if "%" in host or (literal is None and not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", host)):
+        raise runtime.RuntimeFailure("Use a public HTTPS staging host")
+    try:
+        addresses = [literal] if literal is not None else sorted({
+            ipaddress.ip_address(result[4][0]) for result in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        }, key=lambda address: (address.version, int(address)))
+    except (OSError, ValueError) as error:
+        raise runtime.RuntimeFailure("Could not resolve the staging host") from error
+    if not addresses or any(not address.is_global or address.is_multicast or address.is_reserved
+                            for address in addresses):
+        raise runtime.RuntimeFailure("Forge staging accepts only public HTTPS destinations")
+    address = addresses[0]
+    pinned = str(address) if address.version == 4 else f"[{address}]"
+    return ["--noproxy", "*", "--connect-to", f"::{pinned}:{port}"]
 
 
 STAGE_APPROVAL_LIMIT = 64
@@ -578,7 +613,7 @@ def make_parser():
     ingest.add_argument("input", type=Path)
     stage = command("stage", operator_action)
     stage.add_argument("url", help="HTTPS URL of an operator-approved artifact")
-    stage.add_argument("--sha256", required=True, help="Expected lowercase SHA-256")
+    stage.add_argument("--sha256", help="Optional expected lowercase SHA-256")
     stage.add_argument("--client", choices=("curl", "wget"), default="curl")
     approve_stage = command("approve-stage", change_stage_approval)
     approve_stage.add_argument("sha256")

@@ -22,7 +22,7 @@ JSON_LIMIT = 64 * 1024
 CHAT_ROWS = 400
 ROLES = tuple(local_model.ROLES)
 SETTINGS_LOCK = threading.Lock()
-CHAT_LOCK = threading.Lock()
+CHAT_LOCK = threading.RLock()
 SCHEDULE_LOCK = threading.Lock()  # one step chain per case: the busy check and the submit happen together
 DECIDE_LOCK = threading.Lock()
 ASSISTANT_LOCK = threading.Lock()  # an operator's busy check, user row and turn submit happen together  # one grant per request, even when two operators approve at once
@@ -404,6 +404,7 @@ class Api:
             ("POST", ("cases", "{}", "resume")): lambda h, o, a, p: self.set_paused(h, o, a, False),
             ("PUT", ("cases", "{}", "settings")): self.put_settings,
             ("POST", ("cases", "{}", "artifacts")): self.upload,
+            ("POST", ("cases", "{}", "stage")): self.stage_url,
             ("POST", ("cases", "{}", "tools", "{}")): self.run_tool,
             ("POST", ("cases", "{}", "report")): self.report,
             ("GET", ("cases", "{}", "audit")): self.audit,
@@ -658,6 +659,50 @@ class Api:
                         **({"artifact": digest} if isinstance(digest, str) else {}))
             return {"sha256": digest, "size": result.get("size") if isinstance(result, dict) else None}
         return HTTPStatus.ACCEPTED, {"task": self.app.tasks.submit("ingest", case_id, f"Ingest upload into {case_id}",
+                                                                   operator, job)}
+
+    def stage_url(self, handler, operator, args, params):
+        case_id = args[0]
+        def ready():
+            folder, record = require_case(self.app, case_id)
+            require_open(record)
+            if record["paused"]:
+                raise ApiError(HTTPStatus.CONFLICT, "case_paused", "Resume the case before adding artifacts.")
+            return folder, record
+
+        folder, _ = ready()
+        body = self.body(handler)
+        if not isinstance(body, dict) or set(body) != {"url", "analyze"} or type(body["analyze"]) is not bool:
+            raise bad("Send an HTTPS URL and an analyze selection.")
+        try:
+            cli.validate_stage_url(body["url"])
+        except runtime.RuntimeFailure as error:
+            raise bad(str(error)) from error
+        if body["analyze"]:
+            self.case_model(case_id)
+        intake = argparse.Namespace(command="stage", url=body["url"], sha256=None, client="curl",
+                                    source="Operator HTTPS staging", completeness="unknown")
+        forge_audit(self.app, case_id, operator, decision="forge_stage_requested")
+
+        def job():
+            ready()
+            with cli.intake_source(intake, public_url=True) as stream, runtime.operator_lock(folder):
+                _, current = ready()
+                response = cli.admit_source(current, stream, intake)
+                digest = cli.result_digest(response).get("sha256")
+                if digest is None:
+                    raise runtime.RuntimeFailure("Staging intake returned no artifact identity")
+                result = {"sha256": digest, "size": server.strict_json(response).get("size")}
+                forge_audit(self.app, case_id, operator, decision="forge_stage_ingested", artifact=digest)
+            if body["analyze"]:
+                prompt = f"Perform static analysis of the newly admitted artifact {digest}. Summarize the findings and cite evidence."
+                try:
+                    result["analysis_task"] = self.queue_chat(case_id, operator, prompt)["id"]
+                except ApiError as error:
+                    result["analysis_error"] = error.message
+            return result
+
+        return HTTPStatus.ACCEPTED, {"task": self.app.tasks.submit("ingest", case_id, f"Stage HTTPS artifact in {case_id}",
                                                                    operator, job)}
 
     def run_tool(self, handler, operator, args, params):
@@ -1161,24 +1206,15 @@ class Api:
 
     def send_chat(self, handler, operator, args, params):
         case_id = args[0]
-        folder, record = require_case(self.app, case_id)
-        require_open(record)
         message = self.body(handler).get("message")
         if not isinstance(message, str) or not 1 <= len(message.strip()) <= models.MAX_PROMPT:
             raise bad(f"Send a message of 1-{models.MAX_PROMPT} characters.")
-        settings = read_settings(self.state, case_id)
-        if not settings["model"]:
-            raise ApiError(HTTPStatus.CONFLICT, "no_model", "Pick a model for this case on its Rules tab first.")
-        try:
-            config = models.get(self.state, settings["model"])
-        except models.ModelError as error:
-            raise ApiError(HTTPStatus.CONFLICT, "no_model", "The case's model no longer exists.") from error
-        if models.is_cloud(config) and not settings["allow_cloud"]:
-            raise ApiError(HTTPStatus.CONFLICT, "cloud_not_allowed", "This case does not allow cloud models.")
-        if self.app.tasks.busy(case_id, "chat"):
-            raise ApiError(HTTPStatus.CONFLICT, "chat_busy", "The model is still answering the last message.")
-        history = read_chat(self.state, case_id)
-        append_chat(self.state, case_id, [stamp({"role": "user", "text": message}, operator)])
+        return HTTPStatus.ACCEPTED, {"task": self.queue_chat(case_id, operator, message)}
+
+    def queue_chat(self, case_id, operator, message):
+        _, record = require_case(self.app, case_id)
+        require_open(record)
+        config, settings = self.case_model(case_id)
 
         def job():
             try:
@@ -1190,14 +1226,19 @@ class Api:
                 raise
             append_chat(self.state, case_id, [stamp(row) for row in rows])
             return {"messages": len(rows)}
-        return HTTPStatus.ACCEPTED, {"task": self.app.tasks.submit("chat", case_id, f"Chat in {case_id}", operator, job)}
+        with CHAT_LOCK:
+            if self.app.tasks.busy(case_id, "chat"):
+                raise ApiError(HTTPStatus.CONFLICT, "chat_busy", "The model is still answering the last message.")
+            history = read_chat(self.state, case_id)
+            append_chat(self.state, case_id, [stamp({"role": "user", "text": message}, operator)])
+            return self.app.tasks.submit("chat", case_id, f"Chat in {case_id}", operator, job)
 
     def clear_chat(self, handler, operator, args, params):
         case_id = args[0]
         require_case(self.app, case_id)
-        if self.app.tasks.busy(case_id, "chat"):
-            raise ApiError(HTTPStatus.CONFLICT, "chat_busy", "Wait for the model to finish first.")
         with CHAT_LOCK:
+            if self.app.tasks.busy(case_id, "chat"):
+                raise ApiError(HTTPStatus.CONFLICT, "chat_busy", "Wait for the model to finish first.")
             chat_path(self.state, case_id).unlink(missing_ok=True)
         events.bump(f"chat:{case_id}")
         forge_audit(self.app, case_id, operator, decision="forge_chat_cleared")
