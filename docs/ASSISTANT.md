@@ -57,7 +57,7 @@ A card a cloud model wrote is checked again at Confirm: it runs only while every
 
 Each decision is audited in the assistant's audit log, and in the card's case as `assistant_action_confirmed`, `assistant_action_failed` or `assistant_action_dismissed` once the case exists. A `create_case` card is recorded in the assistant's audit log and by the new case's own `forge_case_created` event.
 
-Never proposable: excerpt grants and revocations, grant-request decisions, a case's cloud permission, the model registry, and closing a case. These stay on the case's Rules & grants tab, the Models page and the operator CLI.
+The assistant cannot propose excerpt grants or revocations, grant-request decisions, changes to a case's cloud permission, model registry changes or case closure. Use the operator controls in Forge or the CLI. Case chat includes controls for deciding existing grant requests.
 
 A card's text was written by a model. Confirming a question, message or chat card makes that text the operator's in the case, so read it first. A card that may quote excerpts says how many grants it drew on.
 

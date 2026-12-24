@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { api, type ChatMessage, type ModelConfig, type Task } from "../../api";
+import { api, type ChatMessage, type GrantRequest, type ModelConfig, type Task } from "../../api";
 import { useToast } from "../../components/toast";
 import { SideQuestion } from "../../components/SideQuestion";
 import { ConfirmButton, DecisionChip, ErrorNote, Loading, Note, Panel, Time } from "../../components/ui";
@@ -7,6 +7,7 @@ import { MAX_CHAT_CHARS, isRecord, list, txt } from "../../format";
 import { errorMessage, isTerminal, useResource, useTask } from "../../hooks";
 import { caseHref } from "../../router";
 import type { CaseContext } from "../CaseView";
+import { PendingRequest, useGrantRequests } from "./RequestsPanel";
 
 export function ChatTab({ ctx, draft, setDraft }: { ctx: CaseContext; draft: string; setDraft: (value: string) => void }) {
   const { id, detail } = ctx;
@@ -19,6 +20,8 @@ export function ChatTab({ ctx, draft, setDraft }: { ctx: CaseContext; draft: str
     [`chat:${id}`],
   );
   const models = useResource((signal) => api.models({ signal }), "models");
+  const requests = useGrantRequests(id);
+  const reloadRequests = requests.reload;
   const [pending, setPending] = useState<Task | null>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -34,6 +37,9 @@ export function ChatTab({ ctx, draft, setDraft }: { ctx: CaseContext; draft: str
   activeRef.current = taskActive;
 
   const messages = list<ChatMessage>(chat.data?.messages).filter(isRecord);
+  const linkedRequests = messages.map((message) => message.request).filter(Boolean).join(":");
+  const requestsById = new Map(requests.rows.map((request) => [request.id, request]));
+  const pendingRequests = requests.rows.filter((request) => request.state === "pending");
   const thinking = Boolean(chat.data?.busy) || taskActive;
   const staging = taskActive && task?.title.startsWith("Stage and analyze ");
   const settings = detail.settings;
@@ -43,7 +49,17 @@ export function ChatTab({ ctx, draft, setDraft }: { ctx: CaseContext; draft: str
   const blocked = noModel || cloudBlocked || ctx.inactive !== null;
   const logRef = useRef<HTMLOListElement>(null);
   const counterId = useId();
+  const grantHeadingId = useId();
   const rulesHref = caseHref(id, "rules") ?? "#/cases";
+
+  useEffect(() => {
+    if (linkedRequests) reloadRequests();
+  }, [linkedRequests, reloadRequests]);
+
+  const refreshGrantRequests = () => {
+    reloadRequests();
+    ctx.reload();
+  };
 
   useEffect(() => {
     const log = logRef.current;
@@ -125,7 +141,12 @@ export function ChatTab({ ctx, draft, setDraft }: { ctx: CaseContext; draft: str
           <ol className="chat-log" ref={logRef} aria-label="Conversation" tabIndex={0}>
             {messages.length === 0 && !thinking && <li className="chat-empty muted">No messages yet. Ask the model about this case's artifacts.</li>}
             {messages.map((message) => (
-              <MessageRow key={txt(message.id)} message={message} rulesHref={rulesHref} />
+              <MessageRow
+                key={txt(message.id)}
+                message={message}
+                request={message.request ? requestsById.get(message.request) : undefined}
+                requestsLoaded={requests.data !== undefined}
+              />
             ))}
             {thinking && (
               <li className="msg msg-assistant msg-thinking">
@@ -142,6 +163,20 @@ export function ChatTab({ ctx, draft, setDraft }: { ctx: CaseContext; draft: str
         <p className="sr-only" role="status">
           {staging ? "Forge is staging and analyzing the artifact." : thinking ? "The model is working." : ""}
         </p>
+
+        {requests.error && <ErrorNote message={`Could not refresh grant requests. ${requests.error}`} onRetry={reloadRequests} />}
+        {pendingRequests.length > 0 && (
+          <section className="stack-sm" aria-labelledby={grantHeadingId}>
+            <h3 id={grantHeadingId}>Grant requests ({pendingRequests.length})</h3>
+            <ul className="rows request-list">
+              {pendingRequests.map((request) => (
+                <li key={request.id} id={`chat-grant-${request.id}`} tabIndex={-1}>
+                  <PendingRequest ctx={ctx} request={request} onDecided={refreshGrantRequests} />
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {error && (
           <p className="note note-err" role="alert">
@@ -178,7 +213,15 @@ export function ChatTab({ ctx, draft, setDraft }: { ctx: CaseContext; draft: str
   );
 }
 
-function MessageRow({ message, rulesHref }: { message: ChatMessage; rulesHref: string }) {
+function MessageRow({
+  message,
+  request,
+  requestsLoaded,
+}: {
+  message: ChatMessage;
+  request: GrantRequest | undefined;
+  requestsLoaded: boolean;
+}) {
   if (message.role === "user") {
     return (
       <li className="msg msg-user">
@@ -193,6 +236,7 @@ function MessageRow({ message, rulesHref }: { message: ChatMessage; rulesHref: s
   if (message.role === "tool") {
     const decision = txt(message.decision);
     const tone = decision === "intercepted" ? " msg-intercepted" : decision === "failed" ? " msg-failed" : "";
+    const text = txt(message.text);
     return (
       <li className={`msg msg-tool${tone}`}>
         <div className="msg-meta">
@@ -201,7 +245,7 @@ function MessageRow({ message, rulesHref }: { message: ChatMessage; rulesHref: s
           {decision && <DecisionChip decision={decision} />}
           <Time utc={message.utc} relative />
         </div>
-        <p className="msg-text">{txt(message.text)}</p>
+        <p className="msg-text">{message.request ? text.replace(/ \(grant request pending with the operator\)$/, "") : text}</p>
         {decision === "intercepted" && (
           <p className="msg-reason">
             <strong>Blocked by the broker:</strong> {txt(message.reason) || "no reason recorded"}
@@ -209,7 +253,15 @@ function MessageRow({ message, rulesHref }: { message: ChatMessage; rulesHref: s
         )}
         {message.request && (
           <p className="msg-reason">
-            A grant request for exactly this call is waiting on you. <a href={rulesHref}>Decide it on the Rules &amp; grants tab</a>.
+            {request?.state === "pending" ? (
+              <button type="button" className="btn-link" onClick={() => document.getElementById(`chat-grant-${request.id}`)?.focus()}>
+                Review grant request
+              </button>
+            ) : request ? (
+              request.state === "approved" ? "Grant request approved." : "Grant request denied."
+            ) : (
+              requestsLoaded ? "Grant request details are unavailable." : "A grant request was filed for this call."
+            )}
           </p>
         )}
         {decision === "failed" && message.reason && (
