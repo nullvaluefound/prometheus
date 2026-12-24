@@ -234,6 +234,7 @@ interface EvidenceEntry {        // the exact reply the broker released, under i
 ### Chat
 - `GET api/cases/{id}/chat` returns `{ messages: ChatMessage[], busy: boolean }`.
 - `POST api/cases/{id}/chat` with `{ message }` (1–6000 chars) returns `202 {task}` (kind `chat`). The model runs through the broker with the case's role and tool allowlist. Tool calls and intercepted calls appear as `role: "tool"` messages. Earlier assistant text is replayed to the model only while every grant in its `grants` is active for the model's audience; otherwise the model sees a withheld placeholder (docs/SAFETY.md). A call refused for want of an excerpt grant files a `GrantRequest` and its tool row carries `request`. A turn that reaches the turn cap ends with a tool-free `wrapup` answer. Requires `settings.model`. It returns 409 if the model is cloud and `allow_cloud` is false.
+- A signed-in chat submission in the form `Stage and analyze HTTPS_URL` uses the same public HTTPS staging path as the case staging endpoint. Forge admits the file before the case model runs. The chat task returns the new `sha256`, `size`, and `messages`, and the model prompt identifies the file by SHA-256.
 - `DELETE api/cases/{id}/chat` clears the conversation and returns `{ cleared: true }`.
 
 ### Assistant
